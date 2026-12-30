@@ -419,6 +419,15 @@ class WorkbenchState:
         self.mcp = MCPRegistry(work_dir=self.work_dir)
         self._confirm_lock = threading.Lock()
         self._confirm_gates: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
+        self._turbo_tasks: set[str] = set()
+
+    def enable_task_turbo(self, task_id: str) -> None:
+        with self._confirm_lock:
+            self._turbo_tasks.add(task_id)
+
+    def is_task_turbo(self, task_id: str) -> bool:
+        with self._confirm_lock:
+            return task_id in self._turbo_tasks
 
     def request_user_confirmation(self, task_id: str, req: dict[str, Any], timeout: float = 300.0) -> bool:
         """Pause background worker thread until user approves or denies a sensitive action in UI."""
@@ -435,7 +444,12 @@ class WorkbenchState:
         self.events.publish(
             task_id,
             "CONFIRM_ACTION_RESOLVED",
-            {"confirm_id": cid, "approved": approved, "timed_out": not signaled},
+            {
+                "confirm_id": cid,
+                "approved": approved,
+                "timed_out": not signaled,
+                "turbo_enabled": self.is_task_turbo(task_id),
+            },
         )
         return approved
 
@@ -978,15 +992,22 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.OK, res)
                     return
 
-                # POST /api/tasks/{task_id}/confirm-action (approve/deny sensitive local action)
+                # POST /api/tasks/{task_id}/confirm-action (approve/deny sensitive local action, or switch task to Turbo)
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "confirm-action":
+                    task_id = parts[2]
                     cid = str(body["confirm_id"])
                     approved = bool(body.get("approved", False))
+                    enable_turbo = bool(body.get("enable_turbo", False))
+                    if approved and enable_turbo:
+                        state.enable_task_turbo(task_id)
                     found = state.resolve_user_confirmation(cid, approved)
                     if not found:
                         self._send_json(HTTPStatus.NOT_FOUND, {"error": "确认请求已过期或不存在。"})
                         return
-                    self._send_json(HTTPStatus.OK, {"confirm_id": cid, "approved": approved})
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"confirm_id": cid, "approved": approved, "turbo_enabled": enable_turbo and approved},
+                    )
                     return
 
                 # POST /api/pick-folder (native Windows FolderBrowserDialog)
@@ -1070,6 +1091,7 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                                             model=model,
                                             access_mode=access_mode,
                                             confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
+                                            turbo_check=lambda tid=task_id: state.is_task_turbo(tid),
                                             skill_registry=state.skills,
                                             memory_store=state.memory,
                                             mcp_registry=state.mcp,
@@ -1175,6 +1197,7 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                                             model=model,
                                             access_mode=access_mode,
                                             confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
+                                            turbo_check=lambda tid=task_id: state.is_task_turbo(tid),
                                             skill_registry=state.skills,
                                             memory_store=state.memory,
                                             mcp_registry=state.mcp,

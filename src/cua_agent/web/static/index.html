@@ -618,6 +618,68 @@
       border-radius: 6px; padding: 2px 8px; font-size: 11.5px; cursor: pointer;
     }
     .nuwa-foot-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+    /* APPROVAL MODE POPOVER (Screenshot-2 Style: 请求审查 / 极速 / 严格只读) */
+    .mode-pill-btn {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; cursor: pointer;
+      border: 1px solid var(--border-strong); background: var(--bg-elevated); color: var(--text-primary);
+      transition: all .15s;
+    }
+    .mode-pill-btn:hover { border-color: var(--accent); }
+    .mode-pill-btn.turbo {
+      color: #facc15; border-color: rgba(250, 204, 21, 0.45); background: rgba(250, 204, 21, 0.1);
+    }
+    .mode-pill-btn.review {
+      color: #f59e0b; border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.08);
+    }
+    .mode-pill-btn.strict {
+      color: #4ade80; border-color: rgba(74, 222, 128, 0.35); background: rgba(74, 222, 128, 0.08);
+    }
+    .mode-popover {
+      position: fixed; z-index: 86; display: none; width: 292px;
+      background: #1b1b1e; border: 1px solid var(--border-strong);
+      border-radius: 13px; padding: 8px; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.72);
+      flex-direction: column; gap: 4px;
+    }
+    .mode-popover.open { display: flex; }
+    .mode-pop-head {
+      font-size: 11.5px; color: var(--text-muted); padding: 4px 8px 6px;
+      border-bottom: 1px solid var(--border); margin-bottom: 2px;
+    }
+    .mode-opt {
+      display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px;
+      border-radius: 9px; cursor: pointer; border: 1px solid transparent;
+    }
+    .mode-opt:hover { background: #27272b; }
+    .mode-opt.active { background: rgba(139, 92, 246, 0.12); border-color: rgba(139, 92, 246, 0.32); }
+    .mode-opt-ic { font-size: 16px; line-height: 1.2; margin-top: 1px; }
+    .mode-opt-title { font-size: 13px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 6px; }
+    .mode-opt-desc { font-size: 11.5px; color: var(--text-secondary); margin-top: 2px; line-height: 1.45; }
+    .mode-opt-check { margin-left: auto; color: var(--accent); font-weight: 700; font-size: 14px; align-self: center; }
+
+    /* HUMAN-FRIENDLY APPROVAL PURPOSE BOX */
+    .cfm-purpose-box {
+      background: rgba(15, 23, 42, 0.65); border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 9px; padding: 10px 12px; margin-bottom: 10px;
+    }
+    .cfm-purpose-title { font-size: 11.5px; color: var(--text-muted); margin-bottom: 4px; }
+    .cfm-purpose-text { font-size: 13.5px; font-weight: 600; color: #f8fafc; line-height: 1.55; }
+    .cfm-tags-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+    .cfm-behavior-list {
+      margin: 7px 0 0; padding-left: 16px; font-size: 12px; color: var(--text-secondary); line-height: 1.55;
+    }
+    .cfm-card-compact {
+      padding: 6px 10px !important; margin: 3px 0 !important;
+      border-color: var(--border) !important; background: rgba(255, 255, 255, 0.025) !important;
+    }
+    .cfm-card-compact .cfm-expand-body { display: none; }
+    .cfm-card-compact.expanded .cfm-expand-body { display: block; margin-top: 8px; }
+    .cfm-compact-bar {
+      display: none; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 12px; cursor: pointer;
+    }
+    .cfm-card-compact .cfm-compact-bar { display: flex; }
   </style>
 </head>
 <body>
@@ -723,12 +785,12 @@
                 <span id="composerWsName">选择工作空间</span>
                 <span>⌄</span>
               </div>
-              <select class="mini-select" id="accessModeSelect" style="color:#f59e0b;border-color:rgba(245,158,11,0.35);background:rgba(245,158,11,0.08)" title="切换文件访问权限">
-                <option value="full_with_confirm">🔓 全盘访问（敏感操作二次确认）</option>
-                <option value="workspace_strict">🛡 严格工作空间只读隔离</option>
-              </select>
+              <input type="hidden" id="accessModeSelect" value="full_with_confirm" />
+              <button class="mode-pill-btn review" id="homeModePill" onclick="toggleModePopover(event, 'home')" title="切换本对话的命令与写入审批模式">
+                <span id="homeModePillText">🔒 请求审查</span><span>⌄</span>
+              </button>
             </div>
-            <span class="safe-indicator" id="composerSafeHint">🛡 128K 上下文 · 敏感操作需二次确认</span>
+            <span class="safe-indicator" id="composerSafeHint">🛡 128K 上下文 · 写前自动备份</span>
           </div>
         </div>
 
@@ -756,6 +818,9 @@
                 <div id="followupQuickRow" style="display:flex;gap:5px;flex-wrap:wrap"></div>
               </div>
               <div class="composer-tools-right">
+                <button class="mode-pill-btn review" id="threadModePill" onclick="toggleModePopover(event, 'thread')" title="切换本对话的命令与写入审批模式">
+                  <span id="threadModePillText">🔒 请求审查</span><span>⌄</span>
+                </button>
                 <button class="btn" style="padding:4px 9px;font-size:11.5px" onclick="recoverActiveTask()">🔄 对账</button>
                 <button class="circle-btn send" id="followupSendBtn" onclick="sendFollowup()">▲</button>
               </div>
@@ -877,6 +942,7 @@
   </div>
 
   <div class="plus-popover" id="plusPopover" onclick="event.stopPropagation()"></div>
+  <div class="mode-popover" id="modePopover" onclick="event.stopPropagation()"></div>
   <div class="toast" id="toast"></div>
 
   <script>
@@ -920,6 +986,9 @@
     let plusMenuAnchor = "home";
     let plusSubTab = "skills";
     let plusSearchQuery = "";
+    let modePopoverOpen = false;
+    let modePopoverAnchor = "home";
+    let currentAccessMode = localStorage.getItem("nuwawork_access_mode") || "full_with_confirm";
 
     // Dir browser state
     let dirModalCur = "";
@@ -1120,6 +1189,7 @@
         if (!health.model.api_key_configured) document.getElementById("execModeSelect").value = "pipeline";
 
         const defaultWs = health.defaults.demo_source_dir || "";
+        setAccessMode(currentAccessMode, false);
         await setWorkspace(defaultWs);
         await refreshSkillsAndMcpCache();
       } catch (e) {
@@ -1319,8 +1389,113 @@
       } catch (e) { showToast("切换失败: " + e.message); }
     }
 
-    document.addEventListener("click", () => { if (plusMenuOpen) closePlusMenu(); });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && plusMenuOpen) closePlusMenu(); });
+    function setAccessMode(mode, notify = true) {
+      if (!["full_with_confirm", "full_auto", "workspace_strict"].includes(mode)) mode = "full_with_confirm";
+      currentAccessMode = mode;
+      localStorage.setItem("nuwawork_access_mode", mode);
+      const hidden = document.getElementById("accessModeSelect");
+      if (hidden) hidden.value = mode;
+
+      const meta = {
+        full_with_confirm: { cls: "review", text: "🔒 请求审查" },
+        full_auto: { cls: "turbo", text: "⚡ 极速" },
+        workspace_strict: { cls: "strict", text: "🛡 严格只读" },
+      }[mode];
+
+      for (const prefix of ["home", "thread"]) {
+        const pill = document.getElementById(`${prefix}ModePill`);
+        const txt = document.getElementById(`${prefix}ModePillText`);
+        if (pill) pill.className = `mode-pill-btn ${meta.cls}`;
+        if (txt) txt.textContent = meta.text;
+      }
+      closeModePopover();
+      if (notify) {
+        const msgMap = {
+          full_with_confirm: "已切换至「请求审查」：高危命令与本机写入前弹窗确认",
+          full_auto: "已切换至「极速模式」：自动批准所有命令与写入（仍保留写前自动备份与审计日志）",
+          workspace_strict: "已切换至「严格只读」：仅限当前工作空间只读，禁止命令执行",
+        };
+        showToast(msgMap[mode], 3600);
+      }
+    }
+
+    function closeModePopover() {
+      modePopoverOpen = false;
+      const el = document.getElementById("modePopover");
+      if (el) el.classList.remove("open");
+    }
+
+    function toggleModePopover(ev, anchor) {
+      if (ev) ev.stopPropagation();
+      closePlusMenu();
+      const el = document.getElementById("modePopover");
+      if (modePopoverOpen && modePopoverAnchor === anchor) {
+        closeModePopover();
+        return;
+      }
+      modePopoverOpen = true;
+      modePopoverAnchor = anchor;
+      const opts = [
+        {
+          id: "full_with_confirm",
+          ic: "🔒",
+          title: "请求审查",
+          badge: "默认安全",
+          desc: "每条高危命令与本机写入都需要批准，卡片先展示白话目的说明。",
+        },
+        {
+          id: "full_auto",
+          ic: "⚡",
+          title: "极速",
+          badge: "自动放行",
+          desc: "无限制自动运行所有命令与写入（仍自动保留写前备份与审计日志）。",
+        },
+        {
+          id: "workspace_strict",
+          ic: "🛡",
+          title: "严格只读隔离",
+          badge: "",
+          desc: "仅限读取当前工作空间，物理禁用 Shell / Python 与外部写入。",
+        },
+      ];
+      el.innerHTML = `
+        <div class="mode-pop-head">此对话 · 权限与审批策略</div>
+        ${opts
+          .map(
+            (o) => `
+            <div class="mode-opt ${currentAccessMode === o.id ? "active" : ""}" onclick="setAccessMode('${o.id}', true)">
+              <span class="mode-opt-ic">${o.ic}</span>
+              <div style="flex:1;min-width:0">
+                <div class="mode-opt-title">
+                  <span>${esc(o.title)}</span>
+                  ${o.badge ? `<span class="pill pill-muted" style="font-size:10px;padding:1px 6px">${esc(o.badge)}</span>` : ""}
+                </div>
+                <div class="mode-opt-desc">${esc(o.desc)}</div>
+              </div>
+              <span class="mode-opt-check">${currentAccessMode === o.id ? "✓" : ""}</span>
+            </div>`
+          )
+          .join("")}
+      `;
+      el.classList.add("open");
+      const btn = document.getElementById(`${anchor}ModePill`);
+      if (btn) {
+        const rect = btn.getBoundingClientRect();
+        el.style.left = `${Math.max(14, Math.min(rect.left, window.innerWidth - 306))}px`;
+        el.style.bottom = `${Math.max(14, window.innerHeight - rect.top + 8)}px`;
+      }
+    }
+
+    document.addEventListener("click", () => {
+      if (plusMenuOpen) closePlusMenu();
+      if (modePopoverOpen) closeModePopover();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        if (plusMenuOpen) closePlusMenu();
+        if (modePopoverOpen) closeModePopover();
+      }
+    });
 
     function updateModelBadges() {
       if (!health || !health.model) return;
@@ -1870,6 +2045,12 @@
       if (type === "ASSISTANT_DELTA") {
         ensureTurnGroup();
         if (!streamState.assistantEl) {
+          // Collapse process timeline the moment the final Markdown answer begins streaming so user sees it immediately!
+          if (streamState.procWrap && !streamState.procWrap.classList.contains("collapsed")) {
+            streamState.procWrap.classList.add("collapsed");
+            const lbl = streamState.procToggle && streamState.procToggle.querySelector(".proc-label");
+            if (lbl) lbl.textContent = `正在输出回复${streamState.stepCount ? ` · 已执行 ${streamState.stepCount} 步` : ""}（点击展开思考与步骤）`;
+          }
           const ac = document.createElement("div");
           ac.className = "assistant-card md-render";
           ac.dataset.raw = "";
@@ -1915,38 +2096,115 @@
         return;
       }
 
+      if (type === "AUTO_APPROVED_ACTION") {
+        ensureTurnGroup();
+        const row = document.createElement("div");
+        row.className = "nuwa-step-line";
+        const tags = (data.impact_tags || []).join(" · ");
+        row.innerHTML = `
+          <div class="nuwa-step-head">
+            <span style="color:#facc15;font-size:11.5px">⚡ 极速自动放行（${esc(data.op_kind || data.action_type)}）：${esc((data.purpose || "").slice(0, 90))}${tags ? ` [${esc(tags)}]` : ""}</span>
+          </div>`;
+        streamState.procBody.appendChild(row);
+        scrollThreadBottom();
+        return;
+      }
+
       if (type === "CONFIRM_ACTION_REQUIRED") {
+        ensureTurnGroup();
+        // Ensure the process container is expanded while waiting for human approval!
+        if (streamState.procWrap) streamState.procWrap.classList.remove("collapsed");
         const box = document.createElement("div");
         box.className = "clarify-card";
         box.id = `cfm_${data.confirm_id}`;
-        box.style.borderColor = "rgba(248, 113, 113, 0.55)";
-        box.style.background = "rgba(248, 113, 113, 0.09)";
-        const diffHtml = data.diff_preview ? renderDiffHtml(data.diff_preview) : "";
+        box.style.margin = "6px 0";
+        const isCrit = data.risk_level === "CRITICAL";
+        const isMed = data.risk_level === "MEDIUM";
+        box.style.borderColor = isCrit ? "rgba(248, 113, 113, 0.7)" : isMed ? "rgba(245, 158, 11, 0.45)" : "rgba(248, 113, 113, 0.5)";
+        box.style.background = isCrit ? "rgba(248, 113, 113, 0.12)" : "rgba(245, 158, 11, 0.06)";
+
+        const purposeTxt = data.purpose || data.summary || "";
+        const opKind = data.op_kind || data.action_type || "";
+        box.dataset.opKind = opKind;
+        box.dataset.purpose = purposeTxt;
+
+        const tagsHtml = (data.impact_tags || [])
+          .map((t) => `<span class="pill ${t.includes("删除") || t.includes("修改系统") ? "pill-err" : t.includes("只读") ? "pill-ok" : "pill-info"}">${esc(t)}</span>`)
+          .join("");
+        const behaviors = data.detected_behaviors || [];
+        const behavHtml = behaviors.length
+          ? `<ul class="cfm-behavior-list">${behaviors.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>`
+          : "";
+
+        const diffRaw = data.diff_preview || "";
+        const diffHtml = diffRaw ? renderDiffHtml(diffRaw) : "";
+        const isCodePreview = Boolean(
+          data.preview_is_code ||
+          data.action_type === "LOCAL_SHELL_EXEC" ||
+          data.action_type === "LOCAL_PYTHON_EXEC"
+        );
+        const collapseDetails = Boolean(isCodePreview && !isCrit);
+        const detailBlock = diffHtml
+          ? collapseDetails
+            ? `<details style="margin-bottom:10px">
+                 <summary style="cursor:pointer;font-size:12px;color:var(--accent);padding:3px 0">▸ 查看原始命令 / 脚本代码详情（共 ${diffRaw.length.toLocaleString()} 字符 · 工作目录：${esc(data.source_path || "")}）</summary>
+                 <div class="pre-json" style="max-height:240px;overflow:auto;margin-top:6px;line-height:1.45">${diffHtml}</div>
+               </details>`
+            : `<div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:4px">${isCodePreview ? "⚠ 原始高危命令详情（请仔细核对）：" : "变更 Diff / 目标预览："}</div>
+               <div class="pre-json" style="max-height:240px;overflow:auto;margin-bottom:10px;line-height:1.45">${diffHtml}</div>`
+          : "";
+
         box.innerHTML = `
-          <div style="font-weight:700;color:var(--red);margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-            <span>⚠ NOCA 精确参数审批（${esc(data.action_type)} · 风险：${esc(data.risk_level || "HIGH")}）</span>
-            ${data.args_sha256 ? `<span class="pill pill-muted" style="font-family:var(--mono)">参数指纹 ${esc(data.args_sha256)}</span>` : ""}
+          <div class="cfm-compact-bar" id="cfm_bar_${esc(data.confirm_id)}" onclick="this.parentElement.classList.toggle('expanded')">
+            <span class="cfm-compact-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+            <span style="font-size:11px;color:var(--text-muted);flex-shrink:0">展开审批详情 ▸</span>
           </div>
-          <div style="margin-bottom:8px;line-height:1.55">${esc(data.summary)}</div>
-          <div class="pre-json" style="margin-bottom:8px">${data.source_path ? `源路径：${esc(data.source_path)}\n` : ""}目标路径：${esc(data.target_path || "")}${data.target_sha256_before ? `\n写前 SHA-256：${esc(data.target_sha256_before.slice(0, 16))}…${data.backup_will_be_created ? "（批准后自动备份原件）" : ""}` : ""}</div>
-          ${diffHtml ? `<div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:4px">变更 Diff 预览：</div><div class="pre-json" style="max-height:240px;overflow:auto;margin-bottom:10px;line-height:1.45">${diffHtml}</div>` : ""}
-          <div class="action-row" id="cfm_btns_${esc(data.confirm_id)}">
-            <button class="btn btn-green" onclick="respondConfirmAction('${esc(data.confirm_id)}', true)">✅ 确认无误，允许执行</button>
-            <button class="btn" style="border-color:var(--red);color:var(--red)" onclick="respondConfirmAction('${esc(data.confirm_id)}', false)">✖ 拒绝（保持只读）</button>
+          <div class="cfm-expand-body">
+            <div style="font-weight:700;color:${isCrit ? "var(--red)" : "var(--amber)"};margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <span>${isCrit ? "🚨 极高危操作审批" : "⚠ 操作审查确认"} · ${esc(opKind)}</span>
+              ${data.args_sha256 ? `<span class="pill pill-muted" style="font-family:var(--mono)">指纹 ${esc(data.args_sha256)}</span>` : ""}
+            </div>
+            <div class="cfm-purpose-box">
+              <div class="cfm-purpose-title">当前步骤正在做什么（白话说明 + 代码行为核验）：</div>
+              <div class="cfm-purpose-text">${esc(purposeTxt)}</div>
+              ${tagsHtml ? `<div class="cfm-tags-row">${tagsHtml}</div>` : ""}
+              ${behavHtml}
+              ${data.target_path && !isCodePreview ? `<div style="font-size:11.5px;color:var(--text-muted);margin-top:6px;font-family:var(--mono)">目标：${esc(data.target_path)}${data.backup_will_be_created ? "（覆盖前自动备份原件）" : ""}</div>` : ""}
+            </div>
+            ${detailBlock}
+            <div class="action-row" id="cfm_btns_${esc(data.confirm_id)}">
+              <button class="btn btn-green" onclick="respondConfirmAction('${esc(data.confirm_id)}', true, false)">✅ 允许本次执行</button>
+              <button class="btn" style="border-color:rgba(250,204,21,0.5);color:#facc15;background:rgba(250,204,21,0.08)" onclick="respondConfirmAction('${esc(data.confirm_id)}', true, true)">⚡ 允许并开启本任务极速</button>
+              <button class="btn" style="border-color:var(--red);color:var(--red)" onclick="respondConfirmAction('${esc(data.confirm_id)}', false, false)">✖ 拒绝</button>
+            </div>
           </div>
-          <div id="cfm_bak_${esc(data.confirm_id)}" style="margin-top:8px"></div>
+          <div id="cfm_bak_${esc(data.confirm_id)}" style="margin-top:6px"></div>
         `;
-        inner.appendChild(box);
+        // Append INSIDE streamState.procBody so it stays chronologically ABOVE final answer and auto-collapses with the trace!
+        streamState.procBody.appendChild(box);
         scrollThreadBottom();
         return;
       }
 
       if (type === "CONFIRM_ACTION_RESOLVED") {
+        const box = document.getElementById(`cfm_${data.confirm_id}`);
         const btns = document.getElementById(`cfm_btns_${data.confirm_id}`);
         if (btns) {
           btns.innerHTML = data.approved
-            ? `<span class="pill pill-ok">✅ 用户已批准执行</span>`
-            : `<span class="pill pill-err">✖ 用户已拒绝（未改动本机文件）</span>`;
+            ? `<span class="pill pill-ok">✅ ${data.turbo_enabled ? "已批准并开启本任务极速模式 ⚡" : "用户已批准执行"}</span>`
+            : `<span class="pill pill-err">✖ 用户已拒绝（未改动本机）</span>`;
+        }
+        if (box) {
+          // Compact resolved approval card into a sleek 1-line row inside the collapsible trace!
+          box.classList.add("cfm-card-compact");
+          const barTitle = box.querySelector(".cfm-compact-title");
+          if (barTitle) {
+            const ic = data.approved ? "✅" : "✖";
+            const verb = data.approved ? (data.turbo_enabled ? "已批准并切极速" : "已批准") : "已拒绝";
+            const opK = box.dataset.opKind || "";
+            const purp = (box.dataset.purpose || "").slice(0, 60);
+            barTitle.innerHTML = `<span style="color:${data.approved ? "var(--green)" : "var(--red)"}">${ic} ${verb}</span> · <span style="color:var(--text-secondary)">${esc(opK)}${purp ? `：${esc(purp)}` : ""}</span>`;
+          }
         }
         return;
       }
@@ -1964,9 +2222,16 @@
       }
 
       if (type === "ASK_USER") {
+        ensureTurnGroup();
+        stopTurnTimer();
         if (streamState.statusEl) {
           streamState.statusEl.remove();
           streamState.statusEl = null;
+        }
+        if (streamState.procWrap) {
+          streamState.procWrap.classList.add("collapsed");
+          const lbl = streamState.procToggle && streamState.procToggle.querySelector(".proc-label");
+          if (lbl) lbl.textContent = `等待你的裁决${streamState.stepCount ? ` · 已执行 ${streamState.stepCount} 步` : ""}（点击查看思考与步骤）`;
         }
         const q = data.question;
         const box = document.createElement("div");
@@ -1991,7 +2256,7 @@
             </div>
           </div>
         `;
-        inner.appendChild(box);
+        streamState.turnWrap.appendChild(box);
         scrollThreadBottom();
         return;
       }
@@ -2005,9 +2270,11 @@
       }
 
       if (type === "SUBAGENT_START") {
+        ensureTurnGroup();
         const card = document.createElement("div");
         card.className = "tool-card";
         card.id = `sub_${data.subagent_id}`;
+        card.style.margin = "4px 0";
         card.style.borderColor = "rgba(56, 189, 248, 0.35)";
         card.innerHTML = `
           <div class="tool-head" onclick="this.parentElement.classList.toggle('open')">
@@ -2016,7 +2283,7 @@
           </div>
           <div class="tool-body">目标：${esc(data.goal || "")}\n资料列表：\n${esc((data.targets || []).join("\n"))}</div>
         `;
-        inner.appendChild(card);
+        streamState.procBody.appendChild(card);
         scrollThreadBottom();
         return;
       }
@@ -2181,14 +2448,20 @@
       };
     }
 
-    async function respondConfirmAction(confirmId, approved) {
+    async function respondConfirmAction(confirmId, approved, enableTurbo = false) {
       if (!activeTaskId) return;
       try {
         await apiPost(`/api/tasks/${encodeURIComponent(activeTaskId)}/confirm-action`, {
           confirm_id: confirmId,
           approved,
+          enable_turbo: enableTurbo,
         });
-        showToast(approved ? "已授权执行该操作" : "已拒绝该敏感操作");
+        if (approved && enableTurbo) {
+          setAccessMode("full_auto", false);
+          showToast("⚡ 已批准并开启极速模式，后续操作将自动放行（保留备份与审计）", 4000);
+        } else {
+          showToast(approved ? "已授权执行该操作" : "已拒绝该敏感操作");
+        }
       } catch (e) {
         showToast("确认提交失败: " + e.message);
       }

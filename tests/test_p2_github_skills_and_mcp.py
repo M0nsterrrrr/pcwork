@@ -427,3 +427,61 @@ def test_pinned_skills_and_files_preload_directly_into_task_facts(tmp_path: Path
     assert "pinned_skills_active" in full_prompt
     assert "workspace_find" in full_prompt  # full SKILL.md SOP pre-loaded!
     assert "autoexec.cfg" in full_prompt
+
+
+def test_turbo_mode_auto_approval_preserves_backups_and_human_command_summary(tmp_path: Path) -> None:
+    from cua_agent.core.autonomous import _analyze_command_human_summary, restore_backup
+
+    # 1. Static human intent analyzer translates dense PowerShell into plain Chinese behaviors
+    dense_ps = (
+        "$procs = Get-CimInstance Win32_Process; Get-AuthenticodeSignature $p; "
+        "Get-WinEvent -FilterHashtable @{LogName='System'}; Get-MpComputerStatus; "
+        "[IO.File]::WriteAllText($out, 'report')"
+    )
+    info = _analyze_command_human_summary(dense_ps, action_type="LOCAL_SHELL_EXEC")
+    assert info["op_kind"] == "采集并导出本地文件"
+    assert "👁 只读查询/诊断" in info["impact_tags"]
+    assert "✏ 写入文件" in info["impact_tags"]
+    assert any("进程" in b for b in info["detected_behaviors"])
+    assert any("Defender" in b for b in info["detected_behaviors"])
+
+    # 2. Turbo mode (full_auto) auto-approves WITHOUT confirm_callback, emits AUTO_APPROVED_ACTION, AND still creates backup!
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    target = tmp_path / "ext" / "demo.cfg"
+    target.parent.mkdir(parents=True)
+    target.write_text("old_cfg=1\n", encoding="utf-8")
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    callback_called = {"count": 0}
+    backup_dir = tmp_path / "backups"
+
+    tb = AutonomousToolbox(
+        source_root=AuthorizedRoot(ws, root_id="ws-turbo"),
+        stage_dir=tmp_path / "stage",
+        snapshot_dir=tmp_path / "snap",
+        backup_dir=backup_dir,
+        task_id="TTURBO",
+        revision=1,
+        emit=lambda et, d: events.append((et, d)),
+        access_mode="full_auto",
+        confirm_callback=lambda _r: (callback_called.__setitem__("count", callback_called["count"] + 1) or False),
+    )
+    try:
+        res_sh = tb.execute("t1", "local_shell_exec", {"purpose": "打印测试标识", "command": "Write-Output 'TURBO_OK'"})
+        assert res_sh["status"] == "OK"
+        assert "TURBO_OK" in res_sh["stdout"]
+        assert callback_called["count"] == 0  # NEVER blocked for human confirmation!
+
+        res_wr = tb.execute(
+            "t2",
+            "local_write_file",
+            {"target_path": str(target), "purpose": "更新配置版本", "content": "new_cfg=2\n", "overwrite": True},
+        )
+        assert res_wr["status"] == "OK"
+        assert res_wr["backup_id"] is not None  # Pre-write backup STILL created in Turbo mode!
+        assert any(et == "AUTO_APPROVED_ACTION" for et, _ in events)
+        assert restore_backup(backup_dir, res_wr["backup_id"])["restored"] is True
+        assert target.read_text(encoding="utf-8") == "old_cfg=1\n"
+    finally:
+        tb.close()

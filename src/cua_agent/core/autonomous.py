@@ -130,6 +130,75 @@ _HIGH_RISK_CMD_RE = re.compile(
     re.IGNORECASE,
 )
 
+_CMD_BEHAVIOR_RULES: list[tuple[str, str, str]] = [
+    (r"Get-CimInstance|Get-Process|tasklist|Win32_OperatingSystem|Win32_Process", "read", "读取本机系统信息与运行进程清单"),
+    (r"Get-AuthenticodeSignature", "read", "校验可执行文件的数字签名"),
+    (r"Get-WinEvent|Get-EventLog", "read", "查询 Windows 系统与应用崩溃/错误日志"),
+    (r"Get-MpComputerStatus|Get-MpThreat", "read", "检查 Windows Defender 实时防护与威胁记录"),
+    (r"Get-ChildItem|Startup|Get-ScheduledTask", "read", "扫描本地目录、启动项或计划任务"),
+    (r"Get-NetTCPConnection|netstat|ipconfig|Resolve-DnsName", "read", "查看本机网络连接、端口或 DNS 状态"),
+    (r"Get-ItemProperty|reg\s+query", "read", "读取注册表项或文件属性"),
+    (r"WriteAllText|Out-File|Set-Content|Add-Content|open\([^)]*['\"][wa]|\.write_text|\.write_bytes|>>?", "write", "向本地磁盘写入/导出文件"),
+    (r"Remove-Item|\brm\s|\bdel\s|\.unlink\(|rmtree|Clear-Content", "delete", "删除本地文件或目录"),
+    (r"Stop-Process|taskkill|Stop-Service|Restart-Service", "mutate", "终止进程或变更系统服务状态"),
+    (r"Set-ItemProperty|New-ItemProperty|reg\s+add|reg\s+delete", "mutate", "修改 Windows 注册表配置"),
+    (r"Invoke-WebRequest|Invoke-RestMethod|\bcurl\b|\bwget\b|urllib|requests\.", "net", "发起网络请求或下载远程内容"),
+    (r"pip\s+install|npm\s+install|winget\s+install|choco\s+install", "net", "安装本地软件包或依赖"),
+]
+
+
+def _analyze_command_human_summary(
+    text: str,
+    *,
+    action_type: str,
+    purpose: str = "",
+) -> dict[str, Any]:
+    """Deterministic 0ms static analyzer translating dense commands/code into plain-Chinese human intent & risk badges."""
+    behaviors: list[str] = []
+    cats: set[str] = set()
+    for pat, cat, desc in _CMD_BEHAVIOR_RULES:
+        if re.search(pat, text or "", re.IGNORECASE):
+            cats.add(cat)
+            if desc not in behaviors:
+                behaviors.append(desc)
+
+    tags: list[str] = []
+    if "delete" in cats:
+        tags.append("🗑 删除文件")
+    if "mutate" in cats:
+        tags.append("⚙ 修改系统/进程")
+    if "write" in cats:
+        tags.append("✏ 写入文件")
+    if "net" in cats:
+        tags.append("🌐 联网/安装")
+    if "read" in cats or not tags:
+        tags.append("👁 只读查询/诊断")
+
+    if "delete" in cats or "mutate" in cats:
+        op_kind = "系统变更 / 删除操作"
+    elif "net" in cats:
+        op_kind = "联网下载 / 软件安装"
+    elif "write" in cats:
+        op_kind = "采集并导出本地文件" if "read" in cats else "写入本地文件"
+    else:
+        op_kind = "只读信息采集 / 系统诊断"
+
+    clean_purpose = str(purpose or "").strip()
+    if not clean_purpose:
+        if behaviors:
+            clean_purpose = "该步骤将执行：" + "、".join(behaviors[:4]) + ("等操作。" if len(behaviors) > 4 else "。")
+        elif action_type == "LOCAL_PYTHON_EXEC":
+            clean_purpose = "运行本地 Python 脚本完成数据处理或文件检查。"
+        else:
+            clean_purpose = "运行本地 PowerShell 命令完成当前任务步骤。"
+
+    return {
+        "purpose": clean_purpose,
+        "op_kind": op_kind,
+        "impact_tags": tags,
+        "detected_behaviors": behaviors[:6],
+    }
+
 
 def _run_supervised_subprocess(
     cmd: list[str],
@@ -656,8 +725,9 @@ class AutonomousToolbox:
         task_id: str,
         revision: int,
         emit: EventCallback,
-        access_mode: str = "full_with_confirm",  # "full_with_confirm" | "workspace_strict"
+        access_mode: str = "full_with_confirm",  # "full_with_confirm" | "full_auto" | "workspace_strict"
         confirm_callback: ConfirmCallback | None = None,
+        turbo_check: Callable[[], bool] | None = None,
         max_tool_calls: int = 80,
         obs_scratch_dir: Path | None = None,
         skill_registry: SkillRegistry | None = None,
@@ -685,6 +755,7 @@ class AutonomousToolbox:
         self.emit = emit
         self.access_mode = access_mode
         self.confirm_callback = confirm_callback
+        self.turbo_check = turbo_check
         self.max_tool_calls = max_tool_calls
         self.query_engine = ControlledQueryEngine(max_preview_rows=10)
         self.snapshot_mgr = SnapshotManager()
@@ -709,6 +780,12 @@ class AutonomousToolbox:
     def close(self) -> None:
         self.query_engine.close()
 
+    def _is_full_access(self) -> bool:
+        return self.access_mode in ("full_with_confirm", "full_auto")
+
+    def _is_turbo_active(self) -> bool:
+        return self.access_mode == "full_auto" or bool(self.turbo_check and self.turbo_check())
+
     def _resolve_readable_path(self, path_input: str) -> Path:
         raw = str(path_input or "").strip().strip('"').strip("'")
         if not raw:
@@ -716,7 +793,7 @@ class AutonomousToolbox:
 
         candidate = Path(raw).expanduser()
         if candidate.is_absolute():
-            if self.access_mode != "full_with_confirm":
+            if not self._is_full_access():
                 # In strict mode, only allow paths strictly inside source_root
                 resolved = candidate.resolve(strict=True)
                 try:
@@ -724,7 +801,7 @@ class AutonomousToolbox:
                 except ValueError as exc:
                     raise FileBoundaryError(
                         ErrorCode.ACCESS_DENIED,
-                        f"严格工作空间模式禁止访问外部路径：{raw}（可切换为“全盘访问+敏感确认”模式）",
+                        f"严格工作空间模式禁止访问外部路径：{raw}（可切换为“请求审查”或“极速”模式）",
                     ) from exc
                 return self.source_root.resolve_relative(rel, must_exist=True)
             resolved = candidate.resolve(strict=True)
@@ -909,11 +986,14 @@ class AutonomousToolbox:
         diff_preview: str | None = None,
         target_sha256_before: str | None = None,
         backup_will_be_created: bool = False,
+        purpose: str = "",
+        op_kind: str = "",
+        impact_tags: list[str] | None = None,
+        detected_behaviors: list[str] | None = None,
+        preview_is_code: bool = False,
     ) -> tuple[bool, str, str]:
-        if self.access_mode != "full_with_confirm":
-            return False, "当前处于严格工作空间只读模式，禁止直接修改本机文件（可切换为“全盘访问+敏感确认”模式）。", ""
-        if self.confirm_callback is None:
-            return False, "未连接交互确认通道，已拦截敏感写操作。", ""
+        if not self._is_full_access():
+            return False, "当前处于严格工作空间只读模式，禁止直接修改本机文件或执行命令（可切换为“请求审查”或“极速”模式）。", ""
 
         confirm_id = f"cfm-{uuid.uuid4().hex[:8]}"
         args_canon = json.dumps(
@@ -927,6 +1007,11 @@ class AutonomousToolbox:
             "confirm_id": confirm_id,
             "action_type": action_type,
             "summary": summary,
+            "purpose": purpose or summary,
+            "op_kind": op_kind or action_type,
+            "impact_tags": list(impact_tags or []),
+            "detected_behaviors": list(detected_behaviors or []),
+            "preview_is_code": preview_is_code,
             "source_path": source_path,
             "target_path": target_path,
             "risk_level": risk_level,
@@ -935,8 +1020,30 @@ class AutonomousToolbox:
             "target_sha256_before": target_sha256_before,
             "backup_will_be_created": backup_will_be_created,
         }
+
+        # Turbo mode (`full_auto` or mid-task Turbo): auto-approve while preserving full audit & pre-write backups!
+        if self._is_turbo_active():
+            self.confirmed_actions.append({**req, "approved": True, "auto_approved": True})
+            self.emit(
+                "AUTO_APPROVED_ACTION",
+                {
+                    "confirm_id": confirm_id,
+                    "action_type": action_type,
+                    "purpose": req["purpose"],
+                    "op_kind": req["op_kind"],
+                    "impact_tags": req["impact_tags"],
+                    "target_path": target_path,
+                    "risk_level": risk_level,
+                    "args_sha256": args_sha256,
+                },
+            )
+            return True, "极速模式已自动批准执行（已记录审计日志）。", confirm_id
+
+        if self.confirm_callback is None:
+            return False, "未连接交互确认通道，已拦截敏感写操作。", ""
+
         approved = self.confirm_callback(req)
-        self.confirmed_actions.append({**req, "approved": approved})
+        self.confirmed_actions.append({**req, "approved": approved, "auto_approved": False})
         if not approved:
             return False, "用户拒绝了本次敏感操作，未对磁盘做任何改动。", confirm_id
         return True, "用户已确认授权。", confirm_id
@@ -1368,23 +1475,24 @@ class AutonomousToolbox:
             },
         ]
 
-        if self.access_mode == "full_with_confirm":
+        if self._is_full_access():
             schemas.extend(
                 [
                     {
                         "type": "function",
                         "function": {
                             "name": "local_write_file",
-                            "description": "【敏感操作·需用户二次确认】将文本内容直接写入本机任意指定绝对路径（或从暂存区复制已生成的 .docx/.xlsx 文件到本机指定路径）。",
+                            "description": "【敏感操作】将文本内容直接写入本机任意指定绝对路径（或从暂存区复制已生成的 .docx/.xlsx 文件到本机指定路径）。务必填写简洁中文 purpose 向用户说明写文件目的。",
                             "parameters": {
                                 "type": "object",
                                 "properties": {
                                     "target_path": {"type": "string", "description": "本机目标完整路径"},
+                                    "purpose": {"type": "string", "description": "用 1 句白话中文说明为什么要写入/修改这个文件"},
                                     "content": {"type": "string", "description": "要写入的文本内容（与 staged_filename 二选一）"},
                                     "staged_filename": {"type": "string", "description": "暂存区中已生成的文件名（复制到 target_path）"},
                                     "overwrite": {"type": "boolean", "default": False},
                                 },
-                                "required": ["target_path"],
+                                "required": ["target_path", "purpose"],
                             },
                         },
                     },
@@ -1392,15 +1500,16 @@ class AutonomousToolbox:
                         "type": "function",
                         "function": {
                             "name": "local_move_or_delete",
-                            "description": "【高危敏感操作·需用户二次确认】移动、重命名或删除本机指定文件。",
+                            "description": "【高危敏感操作】移动、重命名或删除本机指定文件。务必填写简洁中文 purpose 向用户说明操作目的。",
                             "parameters": {
                                 "type": "object",
                                 "properties": {
                                     "action": {"type": "string", "enum": ["move", "copy", "delete"]},
+                                    "purpose": {"type": "string", "description": "用 1 句白话中文说明为什么要移动/复制/删除该文件"},
                                     "source_path": {"type": "string"},
                                     "target_path": {"type": "string", "description": "move/copy 时必填"},
                                 },
-                                "required": ["action", "source_path"],
+                                "required": ["action", "source_path", "purpose"],
                             },
                         },
                     },
@@ -1408,15 +1517,16 @@ class AutonomousToolbox:
                         "type": "function",
                         "function": {
                             "name": "local_shell_exec",
-                            "description": "【高危敏感操作·需用户二次确认】在本机 Windows PowerShell 中执行指定命令（如安装依赖、运行构建/测试、调用 CLI 等），弹窗展示完整命令与目录，经用户点击允许后执行并带超时进程树回收。",
+                            "description": "【高危敏感操作】在本机 Windows PowerShell 中执行指定命令（如诊断系统、安装依赖、构建测试等）。必须填写通俗易懂的中文 purpose，让用户一眼看懂这一步在做什么。",
                             "parameters": {
                                 "type": "object",
                                 "properties": {
+                                    "purpose": {"type": "string", "description": "必须填写！用 1-2 句大白话告诉普通用户这条命令要做什么、是否只读、是否改文件"},
                                     "command": {"type": "string", "description": "要执行的 PowerShell 命令"},
                                     "cwd": {"type": "string", "description": "可选工作目录，默认当前工作空间"},
                                     "timeout_seconds": {"type": "integer", "default": 60},
                                 },
-                                "required": ["command"],
+                                "required": ["purpose", "command"],
                             },
                         },
                     },
@@ -1424,15 +1534,16 @@ class AutonomousToolbox:
                         "type": "function",
                         "function": {
                             "name": "local_python_exec",
-                            "description": "【高危敏感操作·需用户二次确认】使用本机 Python 环境执行一段 Python 脚本（用于复杂数据处理、批量文件操作或代码验证），弹窗展示完整源码经用户确认后执行。",
+                            "description": "【高危敏感操作】使用本机 Python 环境执行一段 Python 脚本。必须填写通俗易懂的中文 purpose 说明脚本用途。",
                             "parameters": {
                                 "type": "object",
                                 "properties": {
+                                    "purpose": {"type": "string", "description": "必须填写！用 1-2 句大白话告诉普通用户这段 Python 代码在做什么"},
                                     "code": {"type": "string", "description": "完整 Python 源码"},
                                     "cwd": {"type": "string", "description": "可选工作目录，默认当前工作空间"},
                                     "timeout_seconds": {"type": "integer", "default": 60},
                                 },
-                                "required": ["code"],
+                                "required": ["purpose", "code"],
                             },
                         },
                     },
@@ -1440,11 +1551,12 @@ class AutonomousToolbox:
                         "type": "function",
                         "function": {
                             "name": "skill_install_from_url",
-                            "description": "【敏感操作·需用户二次确认】从 GitHub（SKILL.md / 目录 / 仓库）或公开 HTTPS SKILL.md 链接拉取预览并安装到本地专家技能库（弹窗展示技能内容，经用户确认后写入）。",
+                            "description": "【敏感操作】从 GitHub 或公开 HTTPS SKILL.md 链接拉取预览并安装到本地专家技能库。",
                             "parameters": {
                                 "type": "object",
                                 "properties": {
                                     "url": {"type": "string", "description": "GitHub 或公开 HTTPS SKILL.md 链接"},
+                                    "purpose": {"type": "string", "description": "简述安装该技能的用途"},
                                     "custom_name": {"type": "string", "description": "可选自定义技能标识名"},
                                 },
                                 "required": ["url"],
@@ -1503,7 +1615,7 @@ class AutonomousToolbox:
                                 search_roots.append(p)
                         except FileBoundaryError:
                             continue
-                elif self.access_mode == "full_with_confirm":
+                elif self._is_full_access():
                     search_roots = _available_windows_drives() or [self.source_root.root_path]
                 else:
                     search_roots = [self.source_root.root_path]
@@ -1766,6 +1878,11 @@ class AutonomousToolbox:
                 ok, msg, confirm_id = self._require_sensitive_confirmation(
                     action_type="LOCAL_WRITE_FILE",
                     summary=summary,
+                    purpose=str(args.get("purpose") or "").strip() or (f"将内容覆盖写入本地文件 {target.name}" if target.exists() else f"在本地创建新文件 {target.name}"),
+                    op_kind="覆盖本地文件" if target.exists() else "新建本地文件",
+                    impact_tags=["✏ 覆盖文件", "🛡 自动备份"] if target.exists() else ["✏ 新建文件"],
+                    detected_behaviors=[f"写入目标：{target}", "原件会在覆盖前自动备份，可一键回滚"] if target.exists() else [f"创建新文件：{target}"],
+                    preview_is_code=False,
                     source_path=f"stage/{staged_fn}" if staged_fn else None,
                     target_path=str(target),
                     risk_level="HIGH" if target.exists() else "MEDIUM",
@@ -1840,6 +1957,11 @@ class AutonomousToolbox:
                 ok, msg, confirm_id = self._require_sensitive_confirmation(
                     action_type=f"LOCAL_{action.upper()}",
                     summary=summary,
+                    purpose=str(args.get("purpose") or "").strip() or (f"删除本地文件 {src.name}" if action == "delete" else f"将 {src.name} {action} 到 {dst.name if dst else ''}"),
+                    op_kind="删除本地文件" if action == "delete" else f"文件 {action} 操作",
+                    impact_tags=["🗑 删除文件", "🛡 自动备份"] if action == "delete" else ["📂 移动/复制文件"],
+                    detected_behaviors=[f"源路径：{src}", f"目标路径：{dst or '(永久删除，已自动备份)'}"],
+                    preview_is_code=False,
                     source_path=str(src),
                     target_path=str(dst) if dst else str(src),
                     risk_level="HIGH",
@@ -1911,17 +2033,25 @@ class AutonomousToolbox:
                     return {"status": "ERROR", "message": f"工作目录不存在：{cwd}"}
                 timeout_s = min(max(int(args.get("timeout_seconds") or 60), 5), 180)
                 is_critical = bool(_HIGH_RISK_CMD_RE.search(command))
+                analysis = _analyze_command_human_summary(
+                    command, action_type="LOCAL_SHELL_EXEC", purpose=str(args.get("purpose") or "")
+                )
                 summary = (
-                    "【极高危命令警告】检测到潜在破坏性或远程管道执行特征！请务必仔细核对下方完整命令后再决定是否允许："
+                    "【极高危命令警告】检测到潜在破坏性或远程管道执行特征！请务必展开核对下方完整命令后再决定是否允许："
                     if is_critical
-                    else f"即将以 PowerShell 在目录 `{cwd}` 中执行命令（超时 {timeout_s}s）："
+                    else f"即将以 PowerShell 在目录 `{cwd}` 中执行命令（超时 {timeout_s}s）"
                 )
                 ok, msg, _ = self._require_sensitive_confirmation(
                     action_type="LOCAL_SHELL_EXEC",
                     summary=summary,
+                    purpose=analysis["purpose"],
+                    op_kind=analysis["op_kind"],
+                    impact_tags=analysis["impact_tags"],
+                    detected_behaviors=analysis["detected_behaviors"],
+                    preview_is_code=True,
                     source_path=str(cwd),
                     target_path="powershell.exe",
-                    risk_level="CRITICAL" if is_critical else "HIGH",
+                    risk_level="CRITICAL" if is_critical else ("MEDIUM" if analysis["op_kind"].startswith("只读") else "HIGH"),
                     exact_args={"command": command, "cwd": str(cwd), "timeout_seconds": timeout_s},
                     diff_preview=f"# 工作目录: {cwd}\n$ {command}",
                     backup_will_be_created=False,
@@ -1950,12 +2080,20 @@ class AutonomousToolbox:
                     return {"status": "ERROR", "message": f"工作目录不存在：{cwd}"}
                 timeout_s = min(max(int(args.get("timeout_seconds") or 60), 5), 180)
                 code_sha = hashlib.sha256(code.encode("utf-8")).hexdigest()[:16]
+                analysis = _analyze_command_human_summary(
+                    code, action_type="LOCAL_PYTHON_EXEC", purpose=str(args.get("purpose") or "")
+                )
                 ok, msg, _ = self._require_sensitive_confirmation(
                     action_type="LOCAL_PYTHON_EXEC",
-                    summary=f"即将在目录 `{cwd}` 中使用本机 Python 执行脚本（共 {len(code.splitlines())} 行 · 超时 {timeout_s}s）：",
+                    summary=f"即将在目录 `{cwd}` 中运行本地 Python 脚本（共 {len(code.splitlines())} 行 · 超时 {timeout_s}s）",
+                    purpose=analysis["purpose"],
+                    op_kind=analysis["op_kind"],
+                    impact_tags=analysis["impact_tags"],
+                    detected_behaviors=analysis["detected_behaviors"],
+                    preview_is_code=True,
                     source_path=str(cwd),
                     target_path=sys.executable,
-                    risk_level="HIGH",
+                    risk_level="MEDIUM" if analysis["op_kind"].startswith("只读") else "HIGH",
                     exact_args={"code_sha256": code_sha, "cwd": str(cwd), "timeout_seconds": timeout_s},
                     diff_preview=code[:3600] + ("\n... [代码预览已截断]" if len(code) > 3600 else ""),
                     backup_will_be_created=False,
@@ -1994,6 +2132,11 @@ class AutonomousToolbox:
                 ok, msg, _ = self._require_sensitive_confirmation(
                     action_type="SKILL_INSTALL",
                     summary=f"【安装外部技能确认】即将从远程链接安装专家技能到本地 NuwaWork 技能库：{url}",
+                    purpose=str(args.get("purpose") or "").strip() or f"从 {url} 下载并安装外部专家技能到本地技能库",
+                    op_kind="安装远程 SKILL.md 扩展",
+                    impact_tags=["🧩 写入技能库", "🌐 远程来源"],
+                    detected_behaviors=[f"远程来源：{url}", f"本地写入：{self.skill_registry.user_dir}"],
+                    preview_is_code=True,
                     source_path=url,
                     target_path=str(self.skill_registry.user_dir),
                     risk_level="HIGH",
@@ -2057,6 +2200,7 @@ class AutonomousWorkspaceAgent:
         max_turns: int = 25,
         access_mode: str = "full_with_confirm",
         confirm_callback: ConfirmCallback | None = None,
+        turbo_check: Callable[[], bool] | None = None,
         skill_registry: SkillRegistry | None = None,
         memory_store: UserMemoryStore | None = None,
         mcp_registry: MCPRegistry | None = None,
@@ -2070,6 +2214,7 @@ class AutonomousWorkspaceAgent:
         self.max_turns = max_turns
         self.access_mode = access_mode
         self.confirm_callback = confirm_callback
+        self.turbo_check = turbo_check
         self.context_mgr = ContextBudgetManager(window_tokens=model.max_context_tokens)
         default_proj_root = project_root or Path(__file__).resolve().parents[3]
         self.skill_registry = skill_registry or SkillRegistry(
@@ -2160,7 +2305,9 @@ class AutonomousWorkspaceAgent:
         )
 
         mode_desc = (
-            "全盘读取 + 敏感写入二次确认"
+            "极速模式（自动批准所有命令与写入 · 保留自动备份与审计）"
+            if self.access_mode == "full_auto"
+            else "全盘读取 + 请求审查（敏感操作二次确认）"
             if self.access_mode == "full_with_confirm"
             else "严格工作空间只读隔离"
         )
@@ -2190,6 +2337,7 @@ class AutonomousWorkspaceAgent:
             emit=emit,
             access_mode=self.access_mode,
             confirm_callback=self.confirm_callback,
+            turbo_check=self.turbo_check,
         )
 
         pv = self.repo.save_plan(
