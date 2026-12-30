@@ -512,7 +512,9 @@
       <div class="sb-nav">
         <button class="nav-btn primary-new" onclick="goHome()">⊕&nbsp; 新建任务</button>
         <button class="nav-btn" onclick="openModelModal()">⚙&nbsp; 模型与接口配置 <span class="nav-tag">12家</span></button>
-        <button class="nav-btn" onclick="openCapabilitiesModal()">✨&nbsp; 原子工具与技能 <span class="nav-tag">13</span></button>
+        <button class="nav-btn" onclick="openSkillsModal()">🧩&nbsp; 专家技能库 <span class="nav-tag" id="sbSkillTag">SKILL</span></button>
+        <button class="nav-btn" onclick="openMemoryModal()">🧠&nbsp; 长期记忆库 <span class="nav-tag" id="sbMemTag">0</span></button>
+        <button class="nav-btn" onclick="openCapabilitiesModal()">✨&nbsp; 原子工具清单 <span class="nav-tag">19</span></button>
         <button class="nav-btn" onclick="openSecurityModal()">🛡&nbsp; 安全隔离状态</button>
         <button class="nav-btn" onclick="openEvalModal()">📊&nbsp; 25场景实测报告</button>
       </div>
@@ -985,7 +987,15 @@
         `<span class="live-dot"></span>${esc(m.name)} (${ctxK}K)`;
       document.getElementById("activeModelBtnText").textContent = m.name;
       document.getElementById("composerSafeHint").textContent =
-        `🛡 ${ctxK}K 上下文 · 敏感写/删需二次确认`;
+        `🛡 ${ctxK}K 上下文 · Diff 审批与自动备份`;
+      if (health.skills_enabled_count !== undefined) {
+        const st = document.getElementById("sbSkillTag");
+        if (st) st.textContent = `${health.skills_enabled_count}启用`;
+      }
+      if (health.memory_count !== undefined) {
+        const mt = document.getElementById("sbMemTag");
+        if (mt) mt.textContent = `${health.memory_count}`;
+      }
     }
 
     async function openModelModal() {
@@ -1418,14 +1428,20 @@
         box.id = `cfm_${data.confirm_id}`;
         box.style.borderColor = "rgba(248, 113, 113, 0.55)";
         box.style.background = "rgba(248, 113, 113, 0.09)";
+        const diffHtml = data.diff_preview ? renderDiffHtml(data.diff_preview) : "";
         box.innerHTML = `
-          <div style="font-weight:700;color:var(--red);margin-bottom:6px">⚠ 敏感操作二次确认（${esc(data.action_type)} · 风险：${esc(data.risk_level || "HIGH")}）</div>
+          <div style="font-weight:700;color:var(--red);margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <span>⚠ NOCA 精确参数审批（${esc(data.action_type)} · 风险：${esc(data.risk_level || "HIGH")}）</span>
+            ${data.args_sha256 ? `<span class="pill pill-muted" style="font-family:var(--mono)">参数指纹 ${esc(data.args_sha256)}</span>` : ""}
+          </div>
           <div style="margin-bottom:8px;line-height:1.55">${esc(data.summary)}</div>
-          <div class="pre-json" style="margin-bottom:10px">${data.source_path ? `源路径：${esc(data.source_path)}\n` : ""}目标路径：${esc(data.target_path || "")}</div>
+          <div class="pre-json" style="margin-bottom:8px">${data.source_path ? `源路径：${esc(data.source_path)}\n` : ""}目标路径：${esc(data.target_path || "")}${data.target_sha256_before ? `\n写前 SHA-256：${esc(data.target_sha256_before.slice(0, 16))}…${data.backup_will_be_created ? "（批准后自动备份原件）" : ""}` : ""}</div>
+          ${diffHtml ? `<div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:4px">变更 Diff 预览：</div><div class="pre-json" style="max-height:240px;overflow:auto;margin-bottom:10px;line-height:1.45">${diffHtml}</div>` : ""}
           <div class="action-row" id="cfm_btns_${esc(data.confirm_id)}">
-            <button class="btn btn-green" onclick="respondConfirmAction('${esc(data.confirm_id)}', true)">✅ 允许本次操作</button>
+            <button class="btn btn-green" onclick="respondConfirmAction('${esc(data.confirm_id)}', true)">✅ 确认无误，允许执行</button>
             <button class="btn" style="border-color:var(--red);color:var(--red)" onclick="respondConfirmAction('${esc(data.confirm_id)}', false)">✖ 拒绝（保持只读）</button>
           </div>
+          <div id="cfm_bak_${esc(data.confirm_id)}" style="margin-top:8px"></div>
         `;
         inner.appendChild(box);
         scrollThreadBottom();
@@ -1438,6 +1454,18 @@
           btns.innerHTML = data.approved
             ? `<span class="pill pill-ok">✅ 用户已批准执行</span>`
             : `<span class="pill pill-err">✖ 用户已拒绝（未改动本机文件）</span>`;
+        }
+        return;
+      }
+
+      if (type === "ACTION_BACKUP_READY") {
+        const bakBox = document.getElementById(`cfm_bak_${data.confirm_id}`);
+        if (bakBox && data.backup_id) {
+          bakBox.innerHTML = `
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--text-secondary)">
+              <span>🛡 已自动备份原件（<code>${esc(data.backup_id)}</code>）</span>
+              <button class="btn" style="padding:3px 9px;font-size:11.5px;border-color:var(--amber);color:var(--amber)" onclick="restoreBackupFile('${esc(data.backup_id)}', this)">↩ 一键回滚原文件</button>
+            </div>`;
         }
         return;
       }
@@ -1497,6 +1525,8 @@
         const docxFile = staged.find((f) => f.toLowerCase().endsWith(".docx"));
         const reused = data.reused_steps || [];
         const mc = data.memory_compaction || null;
+        const eg = data.evidence_gate || null;
+        const skillsUsed = data.loaded_skills || [];
         const card = document.createElement("div");
         card.className = "deliver-card";
         if (isPartial) {
@@ -1508,13 +1538,23 @@
             <span style="${isPartial ? "color:var(--amber)" : ""}">${
               isPartial
                 ? `⚠ 阶段性汇报已保存（${esc(data.task_id)}-r${rev} · 可继续输入指令接着执行）`
-                : `✅ 已独立核验并安全发布（${esc(data.task_id)}-r${rev}）`
+                : `✅ 已通过证据门禁并安全发布（${esc(data.task_id)}-r${rev}）`
             }</span>
             <span style="font-size:11.5px;color:var(--text-secondary)">${(data.total_tokens || 0).toLocaleString()} tokens · ${data.active_latency_ms || 0} ms</span>
           </div>
           ${
             reused.length
-              ? `<div style="font-size:12px;color:var(--green);margin-bottom:8px">⚡ 血缘增量复用步骤：${esc(reused.join(", "))}</div>`
+              ? `<div style="font-size:12px;color:var(--green);margin-bottom:6px">⚡ 血缘增量复用步骤：${esc(reused.join(", "))}</div>`
+              : ""
+          }
+          ${
+            skillsUsed.length
+              ? `<div style="font-size:12px;color:#38bdf8;margin-bottom:6px">🧩 渐进加载技能：${esc(skillsUsed.join(", "))}</div>`
+              : ""
+          }
+          ${
+            eg
+              ? `<div style="font-size:12px;color:${eg.passed ? "var(--green)" : "var(--amber)"};margin-bottom:6px">🛡 证据门禁：${eg.passed ? `通过（已代码级复读核验 ${(eg.checks || []).length} 项）` : `存在未核验项（${esc((eg.phantom_claims || []).join(", ") || "见详情")}）`}</div>`
               : ""
           }
           ${
@@ -1902,30 +1942,224 @@
       showToast("已选定工作空间：" + dirModalCur);
     }
 
+    function renderDiffHtml(diffText) {
+      return String(diffText || "")
+        .split("\n")
+        .map((ln) => {
+          const safe = esc(ln);
+          if (ln.startsWith("+") && !ln.startsWith("+++")) return `<div style="color:#4ade80;background:rgba(74,222,128,0.08)">${safe}</div>`;
+          if (ln.startsWith("-") && !ln.startsWith("---")) return `<div style="color:#f87171;background:rgba(248,113,113,0.08)">${safe}</div>`;
+          if (ln.startsWith("@@")) return `<div style="color:#38bdf8">${safe}</div>`;
+          return `<div>${safe}</div>`;
+        })
+        .join("");
+    }
+
+    async function restoreBackupFile(backupId, btnEl) {
+      try {
+        if (btnEl) btnEl.disabled = true;
+        const res = await apiPost("/api/backups/restore", { backup_id: backupId });
+        showToast(`✅ 已成功回滚恢复原文件：${res.restored_path}（SHA-256 校验${res.sha256_verified ? "一致" : "完成"}）`, 4500);
+        if (btnEl) btnEl.outerHTML = `<span class="pill pill-ok">↩ 已回滚恢复原件</span>`;
+      } catch (e) {
+        if (btnEl) btnEl.disabled = false;
+        showToast("回滚失败: " + e.message, 4500);
+      }
+    }
+
+    async function openSkillsModal() {
+      document.getElementById("infoModalTitle").textContent = "🧩 渐进式专家技能库（SKILL.md Progressive Disclosure）";
+      document.getElementById("infoModalBody").innerHTML = `<div style="color:var(--text-muted)">正在加载技能库…</div>`;
+      document.getElementById("infoModal").classList.add("open");
+      try {
+        const res = await apiGet("/api/skills");
+        renderSkillsModalBody(res.skills || []);
+      } catch (e) {
+        document.getElementById("infoModalBody").innerHTML = `<div style="color:var(--red)">加载失败：${esc(e.message)}</div>`;
+      }
+    }
+
+    function renderSkillsModalBody(skills) {
+      const enabledCnt = skills.filter((s) => s.enabled).length;
+      const st = document.getElementById("sbSkillTag");
+      if (st) st.textContent = `${enabledCnt}启用`;
+      const cards = skills
+        .map(
+          (s) => `
+          <div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--bg-elevated)">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px">
+              <div>
+                <b style="color:var(--text-primary)">${esc(s.name)}</b>
+                <span class="pill ${s.source === "user" ? "pill-info" : "pill-muted"}" style="margin-left:6px">${s.source === "user" ? "自定义" : "内置"}</span>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center">
+                <button class="btn" style="padding:2px 8px;font-size:11px" onclick="toggleSkill('${esc(s.name)}', ${!s.enabled})">${s.enabled ? "✅ 已启用（点击停用）" : "○ 已停用（点击启用）"}</button>
+                ${s.source === "user" ? `<button class="btn" style="padding:2px 8px;font-size:11px;color:var(--red)" onclick="deleteSkill('${esc(s.name)}')">删除</button>` : ""}
+              </div>
+            </div>
+            <div style="font-size:12px;color:var(--text-secondary);margin-bottom:4px">${esc(s.description)}</div>
+            ${(s.triggers || []).length ? `<div style="font-size:11px;color:var(--text-muted)">触发词：${esc(s.triggers.join(" / "))}</div>` : ""}
+          </div>`
+        )
+        .join("");
+
+      document.getElementById("infoModalBody").innerHTML = `
+        <p style="color:var(--text-secondary);margin-top:0;font-size:12.5px;line-height:1.55">
+          启动时仅将启用技能的名称与简介暴露给模型（~30 tokens/个），任务命中后再由模型调用 <code>skill_load</code> 按需加载完整 SOP。
+        </p>
+        ${cards}
+        <details style="margin-top:12px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--bg-elevated)">
+          <summary style="cursor:pointer;font-weight:600;color:var(--accent)">＋ 新建自定义 SKILL.md 技能</summary>
+          <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+            <input id="newSkillName" placeholder="技能英文标识，如 weekly-report" style="background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:7px 10px;border-radius:7px;font-size:12.5px" />
+            <input id="newSkillDesc" placeholder="一句话说明该技能适用场景（Layer 1 索引）" style="background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:7px 10px;border-radius:7px;font-size:12.5px" />
+            <input id="newSkillTriggers" placeholder="触发关键词，逗号分隔（如 周报,汇报,总结）" style="background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:7px 10px;border-radius:7px;font-size:12.5px" />
+            <textarea id="newSkillBody" rows="5" placeholder="填写 Markdown 格式的详细执行步骤、注意事项与验收标准…" style="background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:7px 10px;border-radius:7px;font-size:12.5px;font-family:var(--mono)"></textarea>
+            <button class="btn btn-accent" style="align-self:flex-start" onclick="saveNewSkill()">保存 SKILL.md</button>
+          </div>
+        </details>`;
+    }
+
+    async function toggleSkill(name, enabled) {
+      try {
+        const res = await apiPost("/api/skills", { action: "toggle", name, enabled });
+        renderSkillsModalBody(res.skills || []);
+        showToast(`${name} 已${enabled ? "启用" : "停用"}`);
+      } catch (e) { showToast("操作失败: " + e.message); }
+    }
+
+    async function deleteSkill(name) {
+      try {
+        const res = await apiPost("/api/skills", { action: "delete", name });
+        renderSkillsModalBody(res.skills || []);
+        showToast(`已删除自定义技能：${name}`);
+      } catch (e) { showToast("删除失败: " + e.message); }
+    }
+
+    async function saveNewSkill() {
+      const name = document.getElementById("newSkillName").value.trim();
+      const description = document.getElementById("newSkillDesc").value.trim();
+      const triggers = document.getElementById("newSkillTriggers").value.trim();
+      const body = document.getElementById("newSkillBody").value.trim();
+      if (!name || !body) return showToast("请填写技能标识与 SOP 内容");
+      try {
+        const res = await apiPost("/api/skills", { action: "save", name, description, triggers, body });
+        renderSkillsModalBody(res.skills || []);
+        showToast(`已保存并启用技能：${name}`);
+      } catch (e) { showToast("保存失败: " + e.message); }
+    }
+
+    async function openMemoryModal() {
+      document.getElementById("infoModalTitle").textContent = "🧠 跨任务长期记忆库（UserMemoryStore）";
+      document.getElementById("infoModalBody").innerHTML = `<div style="color:var(--text-muted)">正在加载长期记忆…</div>`;
+      document.getElementById("infoModal").classList.add("open");
+      try {
+        const res = await apiGet("/api/memory");
+        renderMemoryModalBody(res.items || []);
+      } catch (e) {
+        document.getElementById("infoModalBody").innerHTML = `<div style="color:var(--red)">加载失败：${esc(e.message)}</div>`;
+      }
+    }
+
+    function renderMemoryModalBody(items) {
+      const mt = document.getElementById("sbMemTag");
+      if (mt) mt.textContent = `${items.length}`;
+      const rows = items.length
+        ? items
+            .map(
+              (m) => `
+              <div style="border:1px solid var(--border);border-radius:9px;padding:9px 11px;margin-bottom:7px;background:var(--bg-elevated);display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+                <div style="flex:1;min-width:0">
+                  <div style="font-size:12px;margin-bottom:3px">
+                    <span class="pill pill-info">${esc(m.category)}</span>
+                    <b style="margin-left:6px;font-family:var(--mono)">${esc(m.key)}</b>
+                    <span style="font-size:11px;color:var(--text-muted);margin-left:6px">(${esc(m.source)})</span>
+                  </div>
+                  <div style="font-size:12.5px;color:var(--text-secondary);word-break:break-all">${esc(m.value)}</div>
+                </div>
+                <button class="btn" style="padding:2px 8px;font-size:11px;color:var(--red)" onclick="deleteMemoryItem('${esc(m.id)}')">删除</button>
+              </div>`
+            )
+            .join("")
+        : `<div style="color:var(--text-muted);text-align:center;padding:18px">暂无长期记忆。模型在执行跨目录任务时会自动沉淀常用路径，或你也可以在下方手动添加。</div>`;
+
+      document.getElementById("infoModalBody").innerHTML = `
+        <p style="color:var(--text-secondary);margin-top:0;font-size:12.5px;line-height:1.55">
+          保存在本机 <code>.cua_workbench/memory/user_memory.json</code>（不存密钥），每次新任务自动注入上下文，避免重复查找环境路径或重申偏好。
+        </p>
+        ${rows}
+        <div style="margin-top:12px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--bg-elevated);display:flex;flex-direction:column;gap:8px">
+          <div style="font-weight:600;font-size:12.5px">＋ 手动添加长期记忆</div>
+          <div style="display:flex;gap:8px">
+            <select id="newMemCat" style="background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:6px 8px;border-radius:7px;font-size:12px">
+              <option value="environment">environment（环境路径）</option>
+              <option value="preference">preference（个人偏好）</option>
+              <option value="fact">fact（业务事实）</option>
+            </select>
+            <input id="newMemKey" placeholder="键名，如 env:steam_dir" style="flex:1;background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:6px 10px;border-radius:7px;font-size:12.5px" />
+          </div>
+          <input id="newMemVal" placeholder="记忆内容，如 Steam 安装在 G:\\Steam，CS2 配置在 game\\csgo\\cfg" style="background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:6px 10px;border-radius:7px;font-size:12.5px" />
+          <div style="display:flex;gap:8px">
+            <button class="btn btn-accent" onclick="saveNewMemory()">写入长期记忆</button>
+            ${items.length ? `<button class="btn" style="color:var(--red)" onclick="clearAllMemory()">清空全部</button>` : ""}
+          </div>
+        </div>`;
+    }
+
+    async function saveNewMemory() {
+      const category = document.getElementById("newMemCat").value;
+      const key = document.getElementById("newMemKey").value.trim();
+      const value = document.getElementById("newMemVal").value.trim();
+      if (!key || !value) return showToast("请填写键名与记忆内容");
+      try {
+        const res = await apiPost("/api/memory", { action: "upsert", key, value, category });
+        renderMemoryModalBody(res.items || []);
+        showToast(`已保存记忆：${key}`);
+      } catch (e) { showToast("保存失败: " + e.message); }
+    }
+
+    async function deleteMemoryItem(id) {
+      try {
+        const res = await apiPost("/api/memory", { action: "delete", id });
+        renderMemoryModalBody(res.items || []);
+        showToast("已删除该条记忆");
+      } catch (e) { showToast("删除失败: " + e.message); }
+    }
+
+    async function clearAllMemory() {
+      try {
+        const res = await apiPost("/api/memory", { action: "clear" });
+        renderMemoryModalBody(res.items || []);
+        showToast("已清空长期记忆");
+      } catch (e) { showToast("清空失败: " + e.message); }
+    }
+
     // Sidebar Feature Modals
     function openCapabilitiesModal() {
-      document.getElementById("infoModalTitle").textContent = "NuwaWork 模型自主原子工具集（非写死脚本）";
+      document.getElementById("infoModalTitle").textContent = "NuwaWork 模型自主原子工具集（19 项受控能力）";
       document.getElementById("infoModalBody").innerHTML = `
         <p style="color:var(--text-secondary);margin-top:0;line-height:1.6">
-          模型根据用户目标自主规划并按需组合以下 17 个受控原子能力；配合三层上下文记忆压缩、重复失败熔断护栏与敏感写入二次确认门禁：
+          融合 NVIDIA NOCA 证据门禁 + Deep Agents 渐进技能 + DeerFlow 三层记忆与长期记忆，模型自主组合以下 19 个受控原子能力：
         </p>
         <div class="pre-json"> 1. update_plan           — 模型实时维护与更新可见执行计划步骤
- 2. workspace_find        — 跨盘符/目录广度优先快速定位文件与目录（1步到位）
- 3. workspace_list        — 列出工作空间或本机任意目录文件（支持绝对路径）
- 4. web_search            — 实时联网搜索（支持百炼 CLI/MCP 与内置免 Key 实时检索）
- 5. web_fetch             — 抓取公开网页正文与超链接（内置 SSRF 内网防护）
- 6. document_read         — 读取 .docx/.pdf/.md/.txt/.csv/.cfg/.vcfg/.ini/.json/.yaml/.py 等
- 7. obs_read              — 按 obs_id 回看被上下文压缩掩码的历史工具观测原文
- 8. docx_inspect_styles   — 提取任意 Word 文档的边距/配色/样式/表格蓝图
- 9. docx_apply_template   — 按模板 OOXML 蓝图重排目标文档到安全暂存区
-10. docx_create           — 从零创作排版清晰的全新 .docx 报告/方案
-11. stage_text_file       — 写出 .md/.txt/.cfg/.ini/.json/.yaml/.csv/.html/.py/.ps1 等产物
-12. table_inspect         — 脏 Excel 自动找表头、保前导零、注册 DuckDB 表
-13. table_query           — 加固 DuckDB + sqlglot 只读 SELECT AST 白名单分析
-14. rules_extract         — 提取业务口径规则表与权威版本清单
-15. ask_user              — 遇版本/口径歧义暂停请求人工裁决
-16. local_write_file      — 【敏感·需二次确认】直接写入/复制文件到本机指定路径
-17. local_move_or_delete  — 【高危·需二次确认】移动、复制或删除本机文件</div>`;
+ 2. skill_load            — 按需加载 SKILL.md 专家 SOP（渐进式披露）
+ 3. memory_save           — 写入跨任务长期记忆（自动拒绝密钥）
+ 4. workspace_find        — 跨盘符/目录广度优先快速定位文件与目录（1步到位）
+ 5. workspace_list        — 列出工作空间或本机任意目录文件（支持绝对路径）
+ 6. web_search            — 实时联网搜索（支持百炼 CLI/MCP 与内置免 Key 实时检索）
+ 7. web_fetch             — 抓取公开网页正文与超链接（内置 SSRF 内网防护）
+ 8. document_read         — 读取 .docx/.pdf/.md/.txt/.csv/.cfg/.vcfg/.ini/.json/.yaml/.py 等
+ 9. obs_read              — 按 obs_id 回看被上下文压缩掩码的历史工具观测原文
+10. docx_inspect_styles   — 提取任意 Word 文档的边距/配色/样式/表格蓝图
+11. docx_apply_template   — 按模板 OOXML 蓝图重排目标文档到安全暂存区
+12. docx_create           — 从零创作排版清晰的全新 .docx 报告/方案
+13. stage_text_file       — 写出 .md/.txt/.cfg/.ini/.json/.yaml/.csv/.html/.py/.ps1 等产物
+14. table_inspect         — 脏 Excel 自动找表头、保前导零、注册 DuckDB 表
+15. table_query           — 加固 DuckDB + sqlglot 只读 SELECT AST 白名单分析
+16. rules_extract         — 提取业务口径规则表与权威版本清单
+17. ask_user              — 遇版本/口径歧义暂停请求人工裁决
+18. local_write_file      — 【NOCA Diff 审批 + 自动备份可回滚】写入本机指定路径
+19. local_move_or_delete  — 【NOCA 高危审批 + 自动备份可回滚】移动/复制/删除本机文件</div>`;
       document.getElementById("infoModal").classList.add("open");
     }
 

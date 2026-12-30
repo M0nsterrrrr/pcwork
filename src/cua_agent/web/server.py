@@ -29,7 +29,7 @@ import openpyxl
 
 from cua_agent.adapters.model import ModelConfig, OpenAICompatibleAdapter
 from cua_agent.adapters.providers import ModelProfileStore
-from cua_agent.core.autonomous import AutonomousWorkspaceAgent
+from cua_agent.core.autonomous import AutonomousWorkspaceAgent, restore_backup
 from cua_agent.core.contracts import (
     ARCHIVE_FILENAME,
     CHECKLIST_FILENAME,
@@ -37,7 +37,9 @@ from cua_agent.core.contracts import (
     REQUIRED_DELIVERABLE_FILES,
     SUMMARY_FILENAME,
 )
+from cua_agent.core.memory import UserMemoryStore
 from cua_agent.core.runtime import AgentRuntime
+from cua_agent.core.skills import SkillRegistry
 from cua_agent.tools.query import ControlledQueryEngine
 
 
@@ -354,6 +356,11 @@ class WorkbenchState:
         self._run_metrics_cache: dict[tuple[str, int], dict[str, Any]] = {}
         self.events = TaskEventBus(self.work_dir / "traces")
         self.model_profiles = ModelProfileStore(work_dir=self.work_dir, project_root=self.project_root)
+        self.skills = SkillRegistry(
+            builtin_dir=self.project_root / "skills",
+            user_dir=self.work_dir / "skills",
+        )
+        self.memory = UserMemoryStore(work_dir=self.work_dir)
         self._confirm_lock = threading.Lock()
         self._confirm_gates: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
 
@@ -427,6 +434,8 @@ class WorkbenchState:
                 "demo_source_dir": str(demo_src) if demo_src.exists() else "",
                 "demo_output_root": str(demo_out),
             },
+            "skills_enabled_count": len(self.skills.list_skills(only_enabled=True)),
+            "memory_count": len(self.memory.list_items()),
         }
 
 
@@ -534,6 +543,17 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
 
                 if path == "/api/model-config":
                     self._send_json(HTTPStatus.OK, state.model_profiles.get_public_view())
+                    return
+
+                if path == "/api/skills":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"skills": [s.public_view() for s in state.skills.list_skills(only_enabled=False)]},
+                    )
+                    return
+
+                if path == "/api/memory":
+                    self._send_json(HTTPStatus.OK, {"items": state.memory.list_items()})
                     return
 
                 if path == "/api/browse-dirs":
@@ -764,6 +784,56 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                     )
                     return
 
+                # POST /api/skills (toggle / save / delete SKILL.md)
+                if path == "/api/skills":
+                    action = str(body.get("action") or "save")
+                    if action == "toggle":
+                        state.skills.set_enabled(str(body["name"]), bool(body.get("enabled", True)))
+                    elif action == "delete":
+                        deleted = state.skills.delete_user_skill(str(body["name"]))
+                        if not deleted:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "仅支持删除自定义用户技能（内置技能可禁用）。"})
+                            return
+                    else:
+                        trigs = body.get("triggers") or []
+                        if isinstance(trigs, str):
+                            trigs = [x.strip() for x in trigs.replace("，", ",").split(",") if x.strip()]
+                        state.skills.save_user_skill(
+                            name=str(body["name"]),
+                            description=str(body.get("description") or ""),
+                            triggers=trigs,
+                            body=str(body.get("body") or ""),
+                        )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "skills": [s.public_view() for s in state.skills.list_skills(only_enabled=False)]},
+                    )
+                    return
+
+                # POST /api/memory (upsert / delete / clear long-term user memory)
+                if path == "/api/memory":
+                    action = str(body.get("action") or "upsert")
+                    if action == "delete":
+                        state.memory.delete(str(body["id"]))
+                    elif action == "clear":
+                        state.memory.clear()
+                    else:
+                        state.memory.upsert(
+                            key=str(body["key"]),
+                            value=str(body["value"]),
+                            category=str(body.get("category") or "fact"),
+                            source="user",
+                        )
+                    self._send_json(HTTPStatus.OK, {"ok": True, "items": state.memory.list_items()})
+                    return
+
+                # POST /api/backups/restore (1-click rollback of pre-write backup)
+                if path == "/api/backups/restore":
+                    bid = str(body.get("backup_id") or "").strip()
+                    res = restore_backup(state.work_dir / "backups", bid)
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
                 # POST /api/tasks/{task_id}/confirm-action (approve/deny sensitive local action)
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "confirm-action":
                     cid = str(body["confirm_id"])
@@ -848,6 +918,9 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                                             model=model,
                                             access_mode=access_mode,
                                             confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
+                                            skill_registry=state.skills,
+                                            memory_store=state.memory,
+                                            project_root=state.project_root,
                                         )
                                         res_dict = agent.run_task(
                                             task_id=task_id,
@@ -939,6 +1012,9 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                                             model=model,
                                             access_mode=access_mode,
                                             confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
+                                            skill_registry=state.skills,
+                                            memory_store=state.memory,
+                                            project_root=state.project_root,
                                         )
                                         res_dict = agent.run_task(
                                             task_id=task_id,
