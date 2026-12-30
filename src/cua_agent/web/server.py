@@ -40,6 +40,7 @@ from cua_agent.core.contracts import (
 from cua_agent.core.memory import UserMemoryStore
 from cua_agent.core.runtime import AgentRuntime
 from cua_agent.core.skills import SkillRegistry
+from cua_agent.tools.office_edit import detect_external_office_clis, pptx_read
 from cua_agent.tools.query import ControlledQueryEngine
 
 
@@ -128,18 +129,27 @@ def _read_published_artifacts(release_dir: Path) -> dict[str, Any]:
         manifest_obj = json.loads(manifest_path.read_text(encoding="utf-8"))
 
     checklist_sheets: dict[str, dict[str, Any]] = {}
-    xlsx_path = release_dir / CHECKLIST_FILENAME
-    if xlsx_path.exists():
-        wb = openpyxl.load_workbook(xlsx_path, data_only=True)
-        for sname in wb.sheetnames:
-            ws = wb[sname]
-            rows = [
-                ["" if cell is None else str(cell) for cell in row]
-                for row in ws.iter_rows(values_only=True)
-            ]
-            headers = rows[0] if rows else []
-            data_rows = [r for r in rows[1:] if any(v.strip() for v in r)]
-            checklist_sheets[sname] = {"headers": headers, "rows": data_rows}
+    xlsx_candidates = [release_dir / CHECKLIST_FILENAME]
+    for p in sorted(release_dir.glob("*.xlsx")):
+        if p not in xlsx_candidates:
+            xlsx_candidates.append(p)
+    for xlsx_path in xlsx_candidates:
+        if xlsx_path.exists():
+            try:
+                wb = openpyxl.load_workbook(xlsx_path, data_only=True)
+                prefix = "" if xlsx_path.name == CHECKLIST_FILENAME else f"{xlsx_path.stem}:"
+                for sname in wb.sheetnames:
+                    ws = wb[sname]
+                    rows = [
+                        ["" if cell is None else str(cell) for cell in row]
+                        for row in ws.iter_rows(values_only=True)
+                    ]
+                    headers = rows[0] if rows else []
+                    data_rows = [r for r in rows[1:] if any(v.strip() for v in r)]
+                    checklist_sheets[f"{prefix}{sname}"] = {"headers": headers, "rows": data_rows[:200]}
+                wb.close()
+            except Exception:
+                pass
 
     zip_members: list[dict[str, Any]] = []
     zip_path = release_dir / ARCHIVE_FILENAME
@@ -190,6 +200,48 @@ def _read_published_artifacts(release_dir: Path) -> dict[str, Any]:
                 )
 
     docx_files = [f["name"] for f in all_files if f["ext"] == ".docx" and f["exists"]]
+    pptx_files = [f["name"] for f in all_files if f["ext"] == ".pptx" and f["exists"]]
+
+    # Rich inline previews for generated .docx / .pptx / text / config artifacts
+    rich_previews: dict[str, dict[str, Any]] = {}
+    text_preview_exts = {".md", ".txt", ".cfg", ".vcfg", ".ini", ".conf", ".yaml", ".yml", ".toml", ".json", ".py", ".sh", ".ps1", ".sql", ".csv"}
+    for f in all_files:
+        if not f["exists"]:
+            continue
+        fname = f["name"]
+        if fname in (SUMMARY_FILENAME, MANIFEST_FILENAME):
+            continue
+        fpath = release_dir / fname
+        ext = f["ext"]
+        try:
+            if ext == ".docx":
+                import docx as _docx
+
+                d = _docx.Document(str(fpath))
+                lines = [p.text.strip() for p in d.paragraphs if p.text.strip()][:80]
+                for ti, tbl in enumerate(d.tables[:4]):
+                    lines.append(f"\n[表格 {ti + 1} · {len(tbl.rows)}x{len(tbl.columns)}]")
+                    for row in tbl.rows[:12]:
+                        lines.append(" | ".join(c.text.strip().replace("\n", " ")[:40] for c in row.cells))
+                rich_previews[fname] = {"kind": "docx", "text": "\n".join(lines)[:12000]}
+            elif ext == ".pptx":
+                pr = pptx_read(fpath, max_slides=30)
+                blocks = []
+                for sl in pr.get("slides", []):
+                    blocks.append(f"### 第 {sl['slide_number']} 页：{sl['title'] or '（无标题）'}")
+                    for t in sl.get("texts", []):
+                        blocks.append(t)
+                    if sl.get("notes"):
+                        blocks.append(f"> 备注：{sl['notes']}")
+                rich_previews[fname] = {"kind": "pptx", "text": "\n\n".join(blocks)[:12000]}
+            elif ext in text_preview_exts and f["size_bytes"] <= 262144:
+                rich_previews[fname] = {
+                    "kind": "markdown" if ext == ".md" else "code",
+                    "text": fpath.read_text(encoding="utf-8", errors="ignore")[:12000],
+                }
+        except Exception:
+            continue
+
     return {
         "exists": True,
         "release_dir": str(release_dir),
@@ -198,6 +250,8 @@ def _read_published_artifacts(release_dir: Path) -> dict[str, Any]:
         "checklist_sheets": checklist_sheets,
         "zip_members": zip_members,
         "docx_files": docx_files,
+        "pptx_files": pptx_files,
+        "rich_previews": rich_previews,
         "files": all_files,
     }
 
@@ -436,6 +490,7 @@ class WorkbenchState:
             },
             "skills_enabled_count": len(self.skills.list_skills(only_enabled=True)),
             "memory_count": len(self.memory.list_items()),
+            "external_office_clis": detect_external_office_clis(),
         }
 
 
@@ -708,9 +763,13 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                         if filename.endswith(".xlsx")
                         else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                         if filename.endswith(".docx")
+                        else "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                        if filename.endswith(".pptx")
                         else "application/json; charset=utf-8"
                         if filename.endswith(".json")
                         else "text/markdown; charset=utf-8"
+                        if filename.endswith(".md")
+                        else "text/plain; charset=utf-8"
                     )
                     self._send_bytes(HTTPStatus.OK, data, ctype, download_name=filename)
                     return

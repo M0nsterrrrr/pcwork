@@ -514,7 +514,7 @@
         <button class="nav-btn" onclick="openModelModal()">⚙&nbsp; 模型与接口配置 <span class="nav-tag">12家</span></button>
         <button class="nav-btn" onclick="openSkillsModal()">🧩&nbsp; 专家技能库 <span class="nav-tag" id="sbSkillTag">SKILL</span></button>
         <button class="nav-btn" onclick="openMemoryModal()">🧠&nbsp; 长期记忆库 <span class="nav-tag" id="sbMemTag">0</span></button>
-        <button class="nav-btn" onclick="openCapabilitiesModal()">✨&nbsp; 原子工具清单 <span class="nav-tag">19</span></button>
+        <button class="nav-btn" onclick="openCapabilitiesModal()">✨&nbsp; 原子工具清单 <span class="nav-tag">25</span></button>
         <button class="nav-btn" onclick="openSecurityModal()">🛡&nbsp; 安全隔离状态</button>
         <button class="nav-btn" onclick="openEvalModal()">📊&nbsp; 25场景实测报告</button>
       </div>
@@ -1499,6 +1499,40 @@
         return;
       }
 
+      if (type === "SUBAGENT_START") {
+        const card = document.createElement("div");
+        card.className = "tool-card";
+        card.id = `sub_${data.subagent_id}`;
+        card.style.borderColor = "rgba(56, 189, 248, 0.35)";
+        card.innerHTML = `
+          <div class="tool-head" onclick="this.parentElement.classList.toggle('open')">
+            <span>🛰 <span class="tool-name">只读并发子代理</span> · ${esc((data.goal || "").slice(0, 42))}</span>
+            <span class="pill pill-info sub-status">并发提取 ${data.target_count || 0} 份资料…</span>
+          </div>
+          <div class="tool-body">目标：${esc(data.goal || "")}\n资料列表：\n${esc((data.targets || []).join("\n"))}</div>
+        `;
+        inner.appendChild(card);
+        scrollThreadBottom();
+        return;
+      }
+
+      if (type === "SUBAGENT_DONE") {
+        const card = document.getElementById(`sub_${data.subagent_id}`);
+        if (card) {
+          const st = card.querySelector(".sub-status");
+          if (st) {
+            st.className = "pill pill-ok sub-status";
+            st.textContent = `完成 ${data.succeeded_count}/${(data.succeeded_count || 0) + (data.failed_count || 0)} · 压缩 ${data.compression_pct || 0}% · ${data.elapsed_ms || 0} ms`;
+          }
+          const body = card.querySelector(".tool-body");
+          if (body) {
+            body.textContent += `\n\n汇总统计：原始 ${(data.raw_chars || 0).toLocaleString()} 字 → 精炼摘要 ${(data.summary_chars || 0).toLocaleString()} 字（节省主上下文 ${data.compression_pct || 0}% · 消耗 ${data.tokens_used || 0} tokens）`;
+          }
+        }
+        scrollThreadBottom();
+        return;
+      }
+
       if (type === "MEMORY_COMPACTED") {
         const badge = document.createElement("div");
         badge.className = "live-status-bar";
@@ -1794,25 +1828,32 @@
       }
 
       if (drawerTab === "artifacts") {
+        const previews = activeArtifacts.rich_previews || {};
         const filesHtml = (activeArtifacts.files || [])
           .filter((f) => f.exists)
-          .map(
-            (f) => `
+          .map((f) => {
+            const ic = f.ext === ".docx" ? "📝" : f.ext === ".pptx" ? "📽" : f.ext === ".xlsx" ? "📊" : f.ext === ".zip" ? "📦" : "📄";
+            const canOpenLocal = [".docx", ".xlsx", ".pptx"].includes(f.ext);
+            const hasPreview = Boolean(previews[f.name]);
+            return `
             <div class="file-row">
-              <span style="font-family:var(--mono);word-break:break-all">${f.ext === ".docx" ? "📝" : f.ext === ".zip" ? "📦" : "📄"} ${esc(f.name)}</span>
+              <span style="font-family:var(--mono);word-break:break-all">${ic} ${esc(f.name)}</span>
               <div style="display:flex;gap:4px">
-                ${f.ext === ".docx" || f.ext === ".xlsx" ? `<button class="btn" style="padding:2px 7px;font-size:11px" onclick="openLocal('${esc(f.name)}', ${selectedRev})">打开</button>` : ""}
+                ${hasPreview ? `<button class="btn" style="padding:2px 7px;font-size:11px;border-color:var(--accent);color:var(--accent)" onclick="previewArtifactFile('${esc(f.name)}')">预览</button>` : ""}
+                ${canOpenLocal ? `<button class="btn" style="padding:2px 7px;font-size:11px" onclick="openLocal('${esc(f.name)}', ${selectedRev})">打开</button>` : ""}
                 <button class="btn" style="padding:2px 7px;font-size:11px" onclick="downloadDeliverable('${esc(f.name)}', ${selectedRev})">下载</button>
               </div>
-            </div>`
-          )
+            </div>`;
+          })
           .join("");
         body.innerHTML = `
           <div style="margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap">
             <button class="btn" onclick="openLocal('folder', ${selectedRev})">📂 打开交付文件夹</button>
             ${(activeArtifacts.docx_files || []).length ? `<button class="btn btn-green" onclick="exportToWorkspace('${esc(activeArtifacts.docx_files[0])}', ${selectedRev})">📥 导出 .docx 回工作空间</button>` : ""}
+            ${(activeArtifacts.pptx_files || []).length ? `<button class="btn btn-accent" onclick="openLocal('${esc(activeArtifacts.pptx_files[0])}', ${selectedRev})">📽 打开 PPT</button>` : ""}
           </div>
           ${filesHtml}
+          <div id="artifactInlinePreview"></div>
           <div style="margin-top:12px;font-weight:600;font-size:12px;color:var(--text-secondary)">交付说明</div>
           <div class="assistant-card md-render" style="margin-top:6px;padding:12px 14px">${renderMarkdown(activeArtifacts.summary_md)}</div>
         `;
@@ -2134,12 +2175,29 @@
       } catch (e) { showToast("清空失败: " + e.message); }
     }
 
+    function previewArtifactFile(fname) {
+      const box = document.getElementById("artifactInlinePreview");
+      if (!box || !activeArtifacts || !activeArtifacts.rich_previews) return;
+      const pv = activeArtifacts.rich_previews[fname];
+      if (!pv) return;
+      const rendered =
+        pv.kind === "markdown" || pv.kind === "pptx"
+          ? `<div class="assistant-card md-render" style="padding:10px 12px;max-height:360px;overflow:auto">${renderMarkdown(pv.text)}</div>`
+          : `<div class="pre-json" style="max-height:360px;overflow:auto">${esc(pv.text)}</div>`;
+      box.innerHTML = `
+        <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center">
+          <span style="font-weight:600;font-size:12px;color:var(--accent)">👁 内联预览：${esc(fname)}（${esc(pv.kind)}）</span>
+          <button class="btn" style="padding:1px 7px;font-size:11px" onclick="document.getElementById('artifactInlinePreview').innerHTML=''">收起</button>
+        </div>
+        <div style="margin-top:6px">${rendered}</div>`;
+    }
+
     // Sidebar Feature Modals
     function openCapabilitiesModal() {
-      document.getElementById("infoModalTitle").textContent = "NuwaWork 模型自主原子工具集（19 项受控能力）";
+      document.getElementById("infoModalTitle").textContent = "NuwaWork 模型自主原子工具集（25 项受控能力）";
       document.getElementById("infoModalBody").innerHTML = `
         <p style="color:var(--text-secondary);margin-top:0;line-height:1.6">
-          融合 NVIDIA NOCA 证据门禁 + Deep Agents 渐进技能 + DeerFlow 三层记忆与长期记忆，模型自主组合以下 19 个受控原子能力：
+          融合 NVIDIA NOCA 证据门禁 + Deep Agents 渐进技能 + DeerFlow 三层记忆/长期记忆/并发只读子代理 + OfficeCLI 元素级 Office 套件，模型自主组合以下 25 个受控原子能力：
         </p>
         <div class="pre-json"> 1. update_plan           — 模型实时维护与更新可见执行计划步骤
  2. skill_load            — 按需加载 SKILL.md 专家 SOP（渐进式披露）
@@ -2148,18 +2206,24 @@
  5. workspace_list        — 列出工作空间或本机任意目录文件（支持绝对路径）
  6. web_search            — 实时联网搜索（支持百炼 CLI/MCP 与内置免 Key 实时检索）
  7. web_fetch             — 抓取公开网页正文与超链接（内置 SSRF 内网防护）
- 8. document_read         — 读取 .docx/.pdf/.md/.txt/.csv/.cfg/.vcfg/.ini/.json/.yaml/.py 等
- 9. obs_read              — 按 obs_id 回看被上下文压缩掩码的历史工具观测原文
-10. docx_inspect_styles   — 提取任意 Word 文档的边距/配色/样式/表格蓝图
-11. docx_apply_template   — 按模板 OOXML 蓝图重排目标文档到安全暂存区
-12. docx_create           — 从零创作排版清晰的全新 .docx 报告/方案
-13. stage_text_file       — 写出 .md/.txt/.cfg/.ini/.json/.yaml/.csv/.html/.py/.ps1 等产物
-14. table_inspect         — 脏 Excel 自动找表头、保前导零、注册 DuckDB 表
-15. table_query           — 加固 DuckDB + sqlglot 只读 SELECT AST 白名单分析
-16. rules_extract         — 提取业务口径规则表与权威版本清单
-17. ask_user              — 遇版本/口径歧义暂停请求人工裁决
-18. local_write_file      — 【NOCA Diff 审批 + 自动备份可回滚】写入本机指定路径
-19. local_move_or_delete  — 【NOCA 高危审批 + 自动备份可回滚】移动/复制/删除本机文件</div>`;
+ 8. subagent_inspect      — 【只读并发子代理】并发阅读多文档/网页并提炼精炼摘要
+ 9. document_read         — 读取 .docx/.pdf/.md/.txt/.csv/.cfg/.vcfg/.ini/.json/.yaml/.py 等
+10. obs_read              — 按 obs_id 回看被上下文压缩掩码的历史工具观测原文
+11. docx_inspect_styles   — 提取任意 Word 文档的边距/配色/样式/表格蓝图
+12. docx_inspect_elements — 【OfficeCLI】按 paragraph[i] / table[t].cell[r,c] 寻址元素
+13. docx_patch_elements   — 【保留原排版】精准局部改字/改表/插入段落（100%保留原样式）
+14. docx_apply_template   — 按模板 OOXML 蓝图重排目标文档到安全暂存区
+15. docx_create           — 从零创作排版清晰的全新 .docx 报告/方案
+16. xlsx_write_sheet      — 创建或局部更新带表头样式、列宽和公式的 .xlsx 工作簿
+17. pptx_read             — 读取 .pptx 演示文稿每页标题、正文、表格与备注
+18. pptx_create           — 创建 16:9 宽屏精美排版 .pptx（封面/要点/表格/备注）
+19. stage_text_file       — 写出 .md/.txt/.cfg/.ini/.json/.yaml/.csv/.html/.py/.ps1 等产物
+20. table_inspect         — 脏 Excel 自动找表头、保前导零、注册 DuckDB 表
+21. table_query           — 加固 DuckDB + sqlglot 只读 SELECT AST 白名单分析
+22. rules_extract         — 提取业务口径规则表与权威版本清单
+23. ask_user              — 遇版本/口径歧义暂停请求人工裁决
+24. local_write_file      — 【NOCA Diff 审批 + 自动备份可回滚】写入本机指定路径
+25. local_move_or_delete  — 【NOCA 高危审批 + 自动备份可回滚】移动/复制/删除本机文件</div>`;
       document.getElementById("infoModal").classList.add("open");
     }
 
