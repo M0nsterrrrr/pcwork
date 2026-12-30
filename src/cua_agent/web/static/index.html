@@ -495,6 +495,129 @@
       padding: 9px 16px; border-radius: 10px; font-size: 12.5px; display: none; z-index: 90;
     }
     .toast.show { display: block; }
+
+    /* COMPOSER PINNED CHIPS & FLOATING + CASCADING POPOVER */
+    .pinned-chips-row {
+      display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px;
+    }
+    .pinned-chips-row:empty { display: none; }
+    .pinned-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: 999px; font-size: 11.5px;
+      background: rgba(139, 92, 246, 0.14); border: 1px solid rgba(139, 92, 246, 0.35);
+      color: #ddd6fe;
+    }
+    .pinned-chip.file {
+      background: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.32);
+      color: #bae6fd; font-family: var(--mono);
+    }
+    .pinned-chip-x {
+      cursor: pointer; opacity: 0.7; font-size: 12px; padding-left: 2px;
+    }
+    .pinned-chip-x:hover { opacity: 1; color: #fff; }
+
+    .plus-popover {
+      position: fixed; z-index: 85; display: none;
+      align-items: flex-end; gap: 6px;
+    }
+    .plus-popover.open { display: flex; }
+    .plus-menu {
+      width: 178px; background: #1e1e20; border: 1px solid var(--border-strong);
+      border-radius: 12px; padding: 6px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .plus-item {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 10px; border-radius: 8px; font-size: 12.5px;
+      color: var(--text-primary); cursor: pointer; background: transparent; border: none; text-align: left;
+    }
+    .plus-item:hover, .plus-item.active { background: #2c2c30; }
+    .plus-sep { height: 1px; background: var(--border); margin: 4px 4px; }
+    .plus-submenu {
+      width: 280px; max-height: 320px; background: #1e1e20; border: 1px solid var(--border-strong);
+      border-radius: 12px; padding: 8px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .plus-search {
+      width: 100%; background: #141416; border: 1px solid var(--border);
+      border-radius: 7px; padding: 6px 9px; color: var(--text-primary);
+      font-size: 12px; outline: none;
+    }
+    .plus-search:focus { border-color: var(--accent); }
+    .plus-sub-list { overflow-y: auto; display: flex; flex-direction: column; gap: 2px; max-height: 215px; }
+    .plus-sub-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 9px; border-radius: 7px; font-size: 12px; cursor: pointer;
+      color: var(--text-secondary);
+    }
+    .plus-sub-row:hover { background: #2c2c30; color: var(--text-primary); }
+    .plus-sub-row.checked { color: var(--text-primary); background: rgba(139, 92, 246, 0.14); }
+    .plus-footer-link {
+      border-top: 1px solid var(--border); padding: 7px 8px 2px;
+      font-size: 11.5px; color: var(--accent); cursor: pointer; display: flex; align-items: center; gap: 5px;
+    }
+    .plus-footer-link:hover { text-decoration: underline; }
+
+    /* UNIFIED NUWAWORK TURN GROUP & AUTO-COLLAPSING THINKING TIMELINE */
+    .nuwa-turn {
+      display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px;
+    }
+    .nuwa-turn-head {
+      display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600;
+      color: var(--text-primary);
+    }
+    .nuwa-proc-wrap { display: flex; flex-direction: column; gap: 4px; }
+    .nuwa-proc-toggle {
+      display: inline-flex; align-items: center; gap: 6px; align-self: flex-start;
+      padding: 4px 10px; border-radius: 8px; font-size: 12px; color: var(--text-secondary);
+      background: transparent; border: 1px solid transparent; cursor: pointer;
+      transition: background .15s, border-color .15s, color .15s;
+    }
+    .nuwa-proc-toggle:hover {
+      background: var(--bg-surface); border-color: var(--border); color: var(--text-primary);
+    }
+    .nuwa-proc-body {
+      display: flex; flex-direction: column; gap: 5px;
+      padding-left: 10px; margin-left: 7px; border-left: 2px solid #27272a;
+    }
+    .nuwa-proc-wrap.collapsed .nuwa-proc-body { display: none; }
+    .nuwa-think-item { display: flex; flex-direction: column; gap: 4px; }
+    .nuwa-think-toggle {
+      display: inline-flex; align-items: center; gap: 6px; align-self: flex-start;
+      font-size: 12px; color: var(--text-muted); cursor: pointer; padding: 2px 4px; border-radius: 5px;
+    }
+    .nuwa-think-toggle:hover { color: var(--text-primary); background: rgba(255,255,255,0.04); }
+    .nuwa-think-text {
+      font-size: 12px; line-height: 1.6; color: #9ca3af;
+      background: #161618; border: 1px solid #26262a; border-radius: 8px;
+      padding: 8px 11px; white-space: pre-wrap; max-height: 220px; overflow-y: auto;
+    }
+    .nuwa-think-item.collapsed .nuwa-think-text { display: none; }
+    .nuwa-step-line {
+      display: flex; flex-direction: column; font-size: 12.5px; color: var(--text-secondary);
+    }
+    .nuwa-step-head {
+      display: flex; align-items: center; gap: 7px; padding: 3px 6px; border-radius: 6px;
+      cursor: pointer; width: fit-content; max-width: 100%;
+    }
+    .nuwa-step-head:hover { background: rgba(255,255,255,0.04); color: var(--text-primary); }
+    .nuwa-step-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 580px; }
+    .nuwa-step-detail {
+      display: none; margin-top: 4px; margin-left: 18px;
+      background: #111113; border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 10px; font-family: var(--mono); font-size: 11px; color: #a1a1aa;
+      white-space: pre-wrap; max-height: 220px; overflow: auto;
+    }
+    .nuwa-step-line.open .nuwa-step-detail { display: block; }
+    .nuwa-answer-footer {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      font-size: 11.5px; color: var(--text-muted); margin-top: 2px;
+    }
+    .nuwa-foot-btn {
+      background: transparent; border: 1px solid var(--border); color: var(--text-secondary);
+      border-radius: 6px; padding: 2px 8px; font-size: 11.5px; cursor: pointer;
+    }
+    .nuwa-foot-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
   </style>
 </head>
 <body>
@@ -571,14 +694,15 @@
         </div>
 
         <div class="composer-card">
+          <div class="pinned-chips-row" id="homePinnedChips"></div>
           <textarea
             class="composer-textarea"
             id="homePrompt"
-            placeholder="今天帮你做些什么？@ 添加工作空间文件，让模型自主规划、观察并执行…"
+            placeholder="今天帮你做些什么？点击 ＋ 勾选技能/文件/MCP，或输入 / 快速调用技能…"
           ></textarea>
           <div class="composer-row-mid">
             <div class="composer-tools-left">
-              <button class="circle-btn" title="插入工作空间中的文件名" onclick="toggleDrawer(true);switchDrawerTab('files')">＋</button>
+              <button class="circle-btn" id="homePlusBtn" title="添加文件、勾选专家技能或接入 MCP 连接器" onclick="togglePlusMenu(event, 'home')">＋</button>
               <button class="btn" style="padding:4px 10px;font-size:11.5px" onclick="pickNativeFolder()">系统弹窗选目录</button>
             </div>
             <div class="composer-tools-right">
@@ -618,15 +742,19 @@
         </div>
         <div class="thread-composer-dock">
           <div class="composer-card" style="max-width:820px;padding:10px 14px">
+            <div class="pinned-chips-row" id="threadPinnedChips"></div>
             <textarea
               class="composer-textarea"
               id="followupPrompt"
               rows="2"
               style="min-height:40px"
-              placeholder="继续补充要求或修改交付范围（支持多轮改口、继续追问或生成新文件）…"
+              placeholder="继续补充要求、点击 ＋ 勾选技能/文件用于本轮对话，或输入 / 调用技能…"
             ></textarea>
             <div class="composer-row-mid" style="margin-top:6px">
-              <div class="composer-tools-left" id="followupQuickRow"></div>
+              <div class="composer-tools-left" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <button class="circle-btn" id="threadPlusBtn" title="添加文件、勾选技能或连接器" onclick="togglePlusMenu(event, 'thread')">＋</button>
+                <div id="followupQuickRow" style="display:flex;gap:5px;flex-wrap:wrap"></div>
+              </div>
               <div class="composer-tools-right">
                 <button class="btn" style="padding:4px 9px;font-size:11.5px" onclick="recoverActiveTask()">🔄 对账</button>
                 <button class="circle-btn send" id="followupSendBtn" onclick="sendFollowup()">▲</button>
@@ -748,6 +876,7 @@
     </div>
   </div>
 
+  <div class="plus-popover" id="plusPopover" onclick="event.stopPropagation()"></div>
   <div class="toast" id="toast"></div>
 
   <script>
@@ -765,14 +894,32 @@
     let activeSheet = "项目明细";
     let currentEventSource = null;
 
-    // Live stream DOM state
+    // Live stream DOM state (unified NuwaWork turn group with auto-collapsing thinking & timer)
     let streamState = {
+      turnWrap: null,
+      procWrap: null,
+      procToggle: null,
+      procBody: null,
       statusEl: null,
       planEl: null,
       thinkCards: {},
       assistantEl: null,
       toolCards: {},
+      stepCount: 0,
+      startedAt: 0,
+      timerId: null,
+      isLive: true,
     };
+
+    // Composer '+' popover & pinned skills / files state
+    let cachedSkills = [];
+    let cachedMcpServers = [];
+    let pinnedSkills = [];
+    let pinnedFiles = [];
+    let plusMenuOpen = false;
+    let plusMenuAnchor = "home";
+    let plusSubTab = "skills";
+    let plusSearchQuery = "";
 
     // Dir browser state
     let dirModalCur = "";
@@ -974,11 +1121,206 @@
 
         const defaultWs = health.defaults.demo_source_dir || "";
         await setWorkspace(defaultWs);
+        await refreshSkillsAndMcpCache();
       } catch (e) {
         document.getElementById("sbModelStatus").textContent = "连接异常";
       }
       await refreshTasks();
     }
+
+    async function refreshSkillsAndMcpCache() {
+      try {
+        const [sk, mc] = await Promise.all([apiGet("/api/skills"), apiGet("/api/mcp")]);
+        cachedSkills = sk.skills || [];
+        cachedMcpServers = mc.servers || [];
+        const st = document.getElementById("sbSkillTag");
+        if (st) st.textContent = `${cachedSkills.filter((s) => s.enabled).length}启用`;
+        const mt = document.getElementById("sbMcpTag");
+        if (mt) mt.textContent = `${cachedMcpServers.filter((s) => s.enabled).length}接入`;
+      } catch (e) {}
+    }
+
+    function renderPinnedChips() {
+      const html = [
+        ...pinnedSkills.map(
+          (name) =>
+            `<span class="pinned-chip skill">🧩 ${esc(name)}<span class="pinned-chip-x" title="取消勾选" onclick="togglePinnedSkill('${esc(name)}')">×</span></span>`
+        ),
+        ...pinnedFiles.map(
+          (fp) =>
+            `<span class="pinned-chip file">📎 ${esc(fp)}<span class="pinned-chip-x" title="移除文件" onclick="togglePinnedFile('${esc(fp)}')">×</span></span>`
+        ),
+      ].join("");
+      const h = document.getElementById("homePinnedChips");
+      const t = document.getElementById("threadPinnedChips");
+      if (h) h.innerHTML = html;
+      if (t) t.innerHTML = html;
+    }
+
+    function togglePinnedSkill(name) {
+      const idx = pinnedSkills.indexOf(name);
+      if (idx >= 0) pinnedSkills.splice(idx, 1);
+      else pinnedSkills.push(name);
+      renderPinnedChips();
+      if (plusMenuOpen) renderPlusPopover();
+    }
+
+    function togglePinnedFile(relPath) {
+      const idx = pinnedFiles.indexOf(relPath);
+      if (idx >= 0) pinnedFiles.splice(idx, 1);
+      else pinnedFiles.push(relPath);
+      renderPinnedChips();
+      if (plusMenuOpen) renderPlusPopover();
+    }
+
+    async function togglePlusMenu(ev, anchor, initialTab) {
+      if (ev) ev.stopPropagation();
+      const pop = document.getElementById("plusPopover");
+      if (plusMenuOpen && plusMenuAnchor === anchor && !initialTab) {
+        closePlusMenu();
+        return;
+      }
+      plusMenuOpen = true;
+      plusMenuAnchor = anchor;
+      plusSubTab = initialTab || plusSubTab || "skills";
+      plusSearchQuery = "";
+      await refreshSkillsAndMcpCache();
+      renderPlusPopover();
+      pop.classList.add("open");
+
+      const btn = document.getElementById(anchor === "thread" ? "threadPlusBtn" : "homePlusBtn");
+      if (btn) {
+        const rect = btn.getBoundingClientRect();
+        pop.style.left = `${Math.max(14, Math.min(rect.left, window.innerWidth - 480))}px`;
+        pop.style.bottom = `${Math.max(14, window.innerHeight - rect.top + 8)}px`;
+        pop.style.top = "auto";
+      }
+    }
+
+    function closePlusMenu() {
+      plusMenuOpen = false;
+      const pop = document.getElementById("plusPopover");
+      if (pop) pop.classList.remove("open");
+    }
+
+    function switchPlusSubTab(tab) {
+      plusSubTab = tab;
+      plusSearchQuery = "";
+      renderPlusPopover();
+    }
+
+    function renderPlusPopover() {
+      const pop = document.getElementById("plusPopover");
+      if (!pop) return;
+      const q = (plusSearchQuery || "").trim().toLowerCase();
+
+      let subTitle = "";
+      let subRowsHtml = "";
+      let footerHtml = "";
+
+      if (plusSubTab === "skills") {
+        subTitle = "搜索技能（勾选后持续用于对话）";
+        const list = cachedSkills.filter(
+          (s) => !q || s.name.toLowerCase().includes(q) || (s.description || "").toLowerCase().includes(q)
+        );
+        subRowsHtml = list.length
+          ? list
+              .map((s) => {
+                const checked = pinnedSkills.includes(s.name);
+                const srcTag = s.source === "github" ? "GitHub" : s.source === "user" ? "自定义" : "内置";
+                return `
+                  <div class="plus-sub-row ${checked ? "checked" : ""}" onclick="togglePinnedSkill('${esc(s.name)}')" title="${esc(s.description)}">
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">🧩 ${esc(s.name)} <span style="font-size:10.5px;color:var(--text-muted)">${srcTag}</span></span>
+                    <span style="color:${checked ? "var(--accent)" : "transparent"};font-weight:700">✓</span>
+                  </div>`;
+              })
+              .join("")
+          : `<div style="padding:12px;font-size:11.5px;color:var(--text-muted);text-align:center">未匹配到技能</div>`;
+        footerHtml = `<div class="plus-footer-link" onclick="closePlusMenu();openSkillsModal()">↗ 从 GitHub 导入或管理更多技能</div>`;
+      } else if (plusSubTab === "files") {
+        subTitle = "搜索当前工作空间文件";
+        const list = (workspaceFiles || []).filter(
+          (f) => !q || (f.rel_path || f.name || "").toLowerCase().includes(q)
+        );
+        subRowsHtml = list.length
+          ? list
+              .slice(0, 40)
+              .map((f) => {
+                const rp = f.rel_path || f.name;
+                const checked = pinnedFiles.includes(rp);
+                return `
+                  <div class="plus-sub-row ${checked ? "checked" : ""}" onclick="togglePinnedFile('${esc(rp)}')">
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-family:var(--mono)">📄 ${esc(rp)}</span>
+                    <span style="color:${checked ? "#38bdf8" : "transparent"};font-weight:700">✓</span>
+                  </div>`;
+              })
+              .join("")
+          : `<div style="padding:12px;font-size:11.5px;color:var(--text-muted);text-align:center">当前工作空间无匹配文件</div>`;
+        footerHtml = `<div class="plus-footer-link" onclick="closePlusMenu();pickNativeFolder()">↗ 切换其他本地工作空间目录</div>`;
+      } else if (plusSubTab === "mcp") {
+        subTitle = "已接入的 MCP 连接器";
+        const list = cachedMcpServers.filter((s) => !q || s.name.toLowerCase().includes(q));
+        subRowsHtml = list.length
+          ? list
+              .map(
+                (s) => `
+                  <div class="plus-sub-row ${s.enabled ? "checked" : ""}" onclick="quickToggleMcpFromPlus('${esc(s.id)}', ${!s.enabled})">
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">🔌 ${esc(s.name)} <span style="font-size:10.5px;color:var(--text-muted)">(${esc(s.transport)})</span></span>
+                    <span style="color:${s.enabled ? "var(--green)" : "var(--text-muted)"};font-weight:700">${s.enabled ? "✓" : "○"}</span>
+                  </div>`
+              )
+              .join("")
+          : `<div style="padding:12px;font-size:11.5px;color:var(--text-muted);text-align:center">暂未接入外部 MCP 连接器</div>`;
+        footerHtml = `<div class="plus-footer-link" onclick="closePlusMenu();openMcpModal()">↗ 添加或粘贴 mcpServers JSON</div>`;
+      } else if (plusSubTab === "mode") {
+        subTitle = "选择执行引擎模式";
+        const curMode = document.getElementById("execModeSelect").value;
+        subRowsHtml = `
+          <div class="plus-sub-row ${curMode === "autonomous" ? "checked" : ""}" onclick="document.getElementById('execModeSelect').value='autonomous';renderPlusPopover();showToast('已切换：自主思考规划模式')">
+            <span>🧠 自主思考规划（全工具 + Skills + MCP）</span>
+            <span style="color:${curMode === "autonomous" ? "var(--accent)" : "transparent"};font-weight:700">✓</span>
+          </div>
+          <div class="plus-sub-row ${curMode === "pipeline" ? "checked" : ""}" onclick="document.getElementById('execModeSelect').value='pipeline';renderPlusPopover();showToast('已切换：V3.0 DAG 核对流水线')">
+            <span>⚡ V3.0 DAG 核对（台账血缘增量复用）</span>
+            <span style="color:${curMode === "pipeline" ? "var(--accent)" : "transparent"};font-weight:700">✓</span>
+          </div>`;
+        footerHtml = `<div class="plus-footer-link" onclick="closePlusMenu();openModelModal()">↗ 切换模型提供商与上下文长度</div>`;
+      }
+
+      pop.innerHTML = `
+        <div class="plus-menu">
+          <button class="plus-item ${plusSubTab === "files" ? "active" : ""}" onmouseenter="switchPlusSubTab('files')" onclick="switchPlusSubTab('files')">
+            <span>📎 添加文件</span><span>›</span>
+          </button>
+          <button class="plus-item ${plusSubTab === "skills" ? "active" : ""}" onmouseenter="switchPlusSubTab('skills')" onclick="switchPlusSubTab('skills')">
+            <span>🧩 技能 (${pinnedSkills.length})</span><span>›</span>
+          </button>
+          <button class="plus-item ${plusSubTab === "mcp" ? "active" : ""}" onmouseenter="switchPlusSubTab('mcp')" onclick="switchPlusSubTab('mcp')">
+            <span>🔌 连接器 MCP</span><span>›</span>
+          </button>
+          <div class="plus-sep"></div>
+          <button class="plus-item ${plusSubTab === "mode" ? "active" : ""}" onmouseenter="switchPlusSubTab('mode')" onclick="switchPlusSubTab('mode')">
+            <span>⚙ 模式切换</span><span>›</span>
+          </button>
+        </div>
+        <div class="plus-submenu">
+          ${plusSubTab !== "mode" ? `<input class="plus-search" id="plusSearchInput" value="${esc(plusSearchQuery)}" placeholder="🔍 ${esc(subTitle)}" oninput="plusSearchQuery=this.value;renderPlusPopover();setTimeout(()=>{const el=document.getElementById('plusSearchInput');if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}},0)" />` : `<div style="font-size:11.5px;color:var(--text-muted);padding:2px 4px">${esc(subTitle)}</div>`}
+          <div class="plus-sub-list">${subRowsHtml}</div>
+          ${footerHtml}
+        </div>`;
+    }
+
+    async function quickToggleMcpFromPlus(sid, enabled) {
+      try {
+        const res = await apiPost("/api/mcp", { action: "toggle", server_id: sid, enabled });
+        cachedMcpServers = res.servers || [];
+        renderPlusPopover();
+        showToast(`${sid} 已${enabled ? "启用" : "停用"}`);
+      } catch (e) { showToast("切换失败: " + e.message); }
+    }
+
+    document.addEventListener("click", () => { if (plusMenuOpen) closePlusMenu(); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && plusMenuOpen) closePlusMenu(); });
 
     function updateModelBadges() {
       if (!health || !health.model) return;
@@ -1266,8 +1608,127 @@
       badge.textContent = taskId;
     }
 
-    function resetLiveStreamContainers() {
-      streamState = { statusEl: null, planEl: null, thinkCards: {}, assistantEl: null, toolCards: {} };
+    function stopTurnTimer() {
+      if (streamState.timerId) {
+        clearInterval(streamState.timerId);
+        streamState.timerId = null;
+      }
+    }
+
+    function resetLiveStreamContainers(isLive = true) {
+      stopTurnTimer();
+      streamState = {
+        turnWrap: null,
+        procWrap: null,
+        procToggle: null,
+        procBody: null,
+        statusEl: null,
+        planEl: null,
+        thinkCards: {},
+        assistantEl: null,
+        toolCards: {},
+        stepCount: 0,
+        startedAt: Date.now(),
+        timerId: null,
+        isLive,
+      };
+    }
+
+    function formatElapsed(sec) {
+      const s = Math.max(1, Math.round(sec));
+      if (s < 60) return `${s}s`;
+      return `${Math.floor(s / 60)}m${s % 60}s`;
+    }
+
+    function formatToolHumanLabel(tool, args) {
+      const a = args || {};
+      const p = a.path || a.rel_path || a.source_path || a.target_path || a.filename || a.output_filename || "";
+      const shortP = p ? String(p).split(/[\\/]/).slice(-2).join("/") : "";
+      if (tool === "web_search") return `🌐 网页搜索：${a.query || ""}`;
+      if (tool === "web_fetch") return `📄 读取网页内容：${String(a.url || "").replace(/^https?:\/\//, "").slice(0, 60)}`;
+      if (tool === "workspace_find") return `🔍 跨盘快速定位：${a.pattern || ""}`;
+      if (tool === "workspace_list") return `📂 扫描目录：${shortP || "当前工作空间"}`;
+      if (tool === "document_read") return `📖 读取文件：${shortP}`;
+      if (tool === "docx_inspect_styles" || tool === "docx_inspect_elements") return `📐 解析 Word 结构：${shortP}`;
+      if (tool === "docx_patch_elements") return `✏ 精准局部修改 Word：${shortP}`;
+      if (tool === "docx_apply_template") return `🎨 迁移 Word 模板版式：${shortP}`;
+      if (tool === "docx_create") return `📝 生成新 Word 文档：${shortP}`;
+      if (tool === "xlsx_write_sheet") return `📊 写出 Excel 工作簿：${shortP}`;
+      if (tool === "pptx_read") return `📽 读取 PPT 演示文稿：${shortP}`;
+      if (tool === "pptx_create") return `📽 生成 PPT 演示文稿：${shortP}`;
+      if (tool === "table_inspect") return `📊 解析表格并注册 DuckDB：${shortP}`;
+      if (tool === "table_query") return `🧮 执行只读 DuckDB SQL 分析`;
+      if (tool === "skill_load") return `🧩 按需加载技能：${a.name || ""}`;
+      if (tool === "skill_install_from_url") return `🐙 安装外部技能：${String(a.url || "").slice(0, 50)}`;
+      if (tool === "memory_save") return `🧠 写入长期记忆：${a.key || ""}`;
+      if (tool === "stage_text_file") return `💾 写出暂存文件：${shortP}`;
+      if (tool === "local_write_file") return `⚠ 写入本机文件：${shortP}`;
+      if (tool === "local_shell_exec") return `💻 执行 PowerShell 命令：${String(a.command || "").slice(0, 48)}`;
+      if (tool === "local_python_exec") return `🐍 执行本机 Python 脚本`;
+      if (tool === "subagent_inspect") return `🛰 只读并发子代理：${a.goal || ""}`;
+      if (tool === "update_plan") return `📋 更新执行计划`;
+      if (tool === "obs_read") return `🔎 回看外置观测：${a.obs_id || ""}`;
+      if (tool.startsWith("mcp__")) return `🔌 调用 MCP 工具：${tool.replace(/^mcp__/, "").replace(/__/g, " / ")}`;
+      return `🔧 ${tool}${shortP ? `：${shortP}` : ""}`;
+    }
+
+    function ensureTurnGroup() {
+      if (streamState.turnWrap) return streamState.turnWrap;
+      const inner = document.getElementById("threadInner");
+      const wrap = document.createElement("div");
+      wrap.className = "nuwa-turn";
+      const modelLabel = (health && health.model && health.model.name) ? health.model.name : "NuwaWork";
+      wrap.innerHTML = `
+        <div class="nuwa-turn-head">
+          <span class="avatar" style="width:22px;height:22px;font-size:11px">云</span>
+          <span>NuwaWork</span>
+          <span style="font-size:11.5px;font-weight:400;color:var(--text-muted)">${esc(modelLabel)}</span>
+        </div>
+        <div class="nuwa-proc-wrap">
+          <button class="nuwa-proc-toggle" onclick="this.parentElement.classList.toggle('collapsed')">
+            <span class="live-dot pulse proc-dot"></span>
+            <span class="proc-label">已处理 1s · 思考与执行中</span>
+            <span style="opacity:0.7">▾</span>
+          </button>
+          <div class="nuwa-proc-body"></div>
+        </div>
+      `;
+      inner.appendChild(wrap);
+      streamState.turnWrap = wrap;
+      streamState.procWrap = wrap.querySelector(".nuwa-proc-wrap");
+      streamState.procToggle = wrap.querySelector(".nuwa-proc-toggle");
+      streamState.procBody = wrap.querySelector(".nuwa-proc-body");
+      streamState.startedAt = Date.now();
+      if (streamState.isLive && !streamState.timerId) {
+        streamState.timerId = setInterval(() => {
+          if (!streamState.procToggle) return stopTurnTimer();
+          const sec = (Date.now() - streamState.startedAt) / 1000;
+          const lbl = streamState.procToggle.querySelector(".proc-label");
+          if (lbl) lbl.textContent = `已处理 ${formatElapsed(sec)} · ${streamState.stepCount ? `已执行 ${streamState.stepCount} 步` : "深度思考中"}`;
+        }, 1000);
+      }
+      return wrap;
+    }
+
+    function finishTurnProcess(elapsedMs, isPartial = false) {
+      stopTurnTimer();
+      if (!streamState.procWrap || !streamState.procToggle) return;
+      const dot = streamState.procToggle.querySelector(".proc-dot");
+      if (dot) dot.remove();
+      const dur = elapsedMs ? formatElapsed(elapsedMs / 1000) : formatElapsed((Date.now() - streamState.startedAt) / 1000);
+      const lbl = streamState.procToggle.querySelector(".proc-label");
+      const stepPart = streamState.stepCount ? ` · ${streamState.stepCount} 步操作` : "";
+      if (lbl) lbl.textContent = `${isPartial ? "阶段性完成" : "已完成"} ${dur}${stepPart}（点击查看思考与步骤）`;
+      // Auto-collapse process & thinking trace once answer is ready!
+      streamState.procWrap.classList.add("collapsed");
+    }
+
+    function copyTextToClipboard(btn, rawText) {
+      navigator.clipboard.writeText(rawText || "").then(() => {
+        const old = btn.textContent;
+        btn.textContent = "✓ 已复制";
+        setTimeout(() => (btn.textContent = old), 1600);
+      });
     }
 
     function scrollThreadBottom() {
@@ -1280,20 +1741,37 @@
       const { type, data } = ev;
 
       if (type === "USER_MESSAGE") {
-        resetLiveStreamContainers();
+        resetLiveStreamContainers(streamState.isLive);
         const div = document.createElement("div");
         div.className = "msg-user";
-        div.textContent = data.text || "";
+        const tags = [
+          ...(data.pinned_skills || []).map((s) => `<span class="pinned-chip skill" style="font-size:11px;padding:1px 7px">🧩 ${esc(s)}</span>`),
+          ...(data.pinned_files || []).map((f) => `<span class="pinned-chip file" style="font-size:11px;padding:1px 7px">📎 ${esc(f)}</span>`),
+        ].join(" ");
+        div.innerHTML = `${tags ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:5px">${tags}</div>` : ""}${esc(data.text || "")}`;
         inner.appendChild(div);
         scrollThreadBottom();
         return;
       }
 
+      if (type === "SKILL_PINNED") {
+        ensureTurnGroup();
+        const row = document.createElement("div");
+        row.className = "nuwa-step-line";
+        row.innerHTML = `<div class="nuwa-step-head"><span style="color:var(--accent)">🧩 已预加载勾选技能：${esc((data.skills || []).join("、"))}</span></div>`;
+        streamState.procBody.appendChild(row);
+        scrollThreadBottom();
+        return;
+      }
+
       if (type === "STATUS") {
+        ensureTurnGroup();
         if (!streamState.statusEl) {
           const bar = document.createElement("div");
           bar.className = "live-status-bar";
-          inner.appendChild(bar);
+          bar.style.padding = "2px 6px";
+          bar.style.fontSize = "12px";
+          streamState.procBody.appendChild(bar);
           streamState.statusEl = bar;
         }
         streamState.statusEl.innerHTML = `<span class="live-dot pulse"></span><span>${esc(data.message)}</span>`;
@@ -1302,17 +1780,19 @@
       }
 
       if (type === "PLAN_UPDATE") {
+        ensureTurnGroup();
         if (!streamState.planEl) {
           const card = document.createElement("div");
           card.className = "plan-card";
-          inner.appendChild(card);
+          card.style.margin = "4px 0";
+          streamState.procBody.appendChild(card);
           streamState.planEl = card;
         }
         const steps = data.steps || [];
         const doneCount = steps.filter((s) => s.status === "done").length;
         streamState.planEl.innerHTML = `
           <div class="plan-card-head">
-            <span>📋 模型动态执行计划</span>
+            <span>📋 执行计划</span>
             <span>${doneCount} / ${steps.length} 已完成</span>
           </div>
           ${steps
@@ -1327,56 +1807,60 @@
       }
 
       if (type === "THINKING_START") {
+        ensureTurnGroup();
         const turn = data.turn;
-        const card = document.createElement("div");
-        card.className = "think-card";
-        card.innerHTML = `
-          <div class="think-head" onclick="this.parentElement.classList.toggle('collapsed')">
-            <span>🧠 模型思考与决策（第 ${turn} 轮 · ${esc(data.model || "LLM")}）</span>
-            <span class="think-meta">思考中… ▾</span>
+        const item = document.createElement("div");
+        // Hidden/collapsed by default! User clicks "深度思考" anytime to inspect reasoning.
+        item.className = "nuwa-think-item collapsed";
+        item.innerHTML = `
+          <div class="nuwa-think-toggle" onclick="this.parentElement.classList.toggle('collapsed')">
+            <span class="think-label">深度思考（第 ${turn} 轮）</span>
+            <span class="think-meta" style="font-size:11px;opacity:0.75">思考中… ▸</span>
           </div>
-          <div class="think-body"></div>
+          <div class="nuwa-think-text"></div>
         `;
-        inner.appendChild(card);
-        streamState.thinkCards[turn] = card;
+        streamState.procBody.appendChild(item);
+        streamState.thinkCards[turn] = item;
         streamState.assistantEl = null;
         scrollThreadBottom();
         return;
       }
 
       if (type === "THINKING_DELTA") {
-        let card = streamState.thinkCards[data.turn];
-        if (!card) {
+        let item = streamState.thinkCards[data.turn];
+        if (!item) {
           handleStreamEvent({ type: "THINKING_START", data: { turn: data.turn } });
-          card = streamState.thinkCards[data.turn];
+          item = streamState.thinkCards[data.turn];
         }
-        const body = card.querySelector(".think-body");
+        const body = item.querySelector(".nuwa-think-text");
         body.textContent += data.delta || "";
-        body.scrollTop = body.scrollHeight;
-        scrollThreadBottom();
         return;
       }
 
       if (type === "THINKING_DONE") {
-        let card = streamState.thinkCards[data.turn];
-        if (!card && data.reasoning) {
+        let item = streamState.thinkCards[data.turn];
+        if (!item && data.reasoning) {
           handleStreamEvent({ type: "THINKING_START", data: { turn: data.turn } });
-          card = streamState.thinkCards[data.turn];
-          card.querySelector(".think-body").textContent = data.reasoning;
+          item = streamState.thinkCards[data.turn];
+          item.querySelector(".nuwa-think-text").textContent = data.reasoning;
         }
-        if (card) {
-          const meta = card.querySelector(".think-meta");
-          meta.textContent = `${data.tokens || 0} tokens · ${data.latency_ms || 0} ms ▾`;
-          if (!card.querySelector(".think-body").textContent.trim()) {
-            card.querySelector(".think-body").textContent = "（本轮直接做出工具/回复决策）";
-          }
+        if (item) {
+          const body = item.querySelector(".nuwa-think-text");
+          const meta = item.querySelector(".think-meta");
+          if (!body.textContent.trim() && data.reasoning) body.textContent = data.reasoning;
+          const hasReasoning = Boolean(body.textContent.trim());
+          meta.textContent = hasReasoning
+            ? `${data.tokens || 0} tokens · ${data.latency_ms || 0} ms · 点击展开 ▸`
+            : `${data.tokens || 0} tokens · ${data.latency_ms || 0} ms`;
+          if (!hasReasoning) body.textContent = "（本轮直接做出工具/回复决策，无额外思维链）";
         }
         if (data.text && !streamState.assistantEl) {
+          ensureTurnGroup();
           const ac = document.createElement("div");
           ac.className = "assistant-card md-render";
           ac.dataset.raw = data.text;
           ac.innerHTML = renderMarkdown(data.text);
-          inner.appendChild(ac);
+          streamState.turnWrap.appendChild(ac);
           streamState.assistantEl = ac;
         }
         scrollThreadBottom();
@@ -1384,11 +1868,12 @@
       }
 
       if (type === "ASSISTANT_DELTA") {
+        ensureTurnGroup();
         if (!streamState.assistantEl) {
           const ac = document.createElement("div");
           ac.className = "assistant-card md-render";
           ac.dataset.raw = "";
-          inner.appendChild(ac);
+          streamState.turnWrap.appendChild(ac);
           streamState.assistantEl = ac;
         }
         streamState.assistantEl.dataset.raw += data.delta || "";
@@ -1398,29 +1883,32 @@
       }
 
       if (type === "TOOL_CALL") {
-        const card = document.createElement("div");
-        card.className = "tool-card";
-        card.innerHTML = `
-          <div class="tool-head" onclick="this.parentElement.classList.toggle('open')">
-            <span>🔧 <span class="tool-name">${esc(data.tool)}</span></span>
-            <span class="pill pill-info tool-status">执行中…</span>
+        ensureTurnGroup();
+        if (data.tool !== "update_plan") streamState.stepCount += 1;
+        const row = document.createElement("div");
+        row.className = "nuwa-step-line";
+        const label = formatToolHumanLabel(data.tool, data.arguments);
+        row.innerHTML = `
+          <div class="nuwa-step-head" onclick="this.parentElement.classList.toggle('open')">
+            <span class="nuwa-step-label">${esc(label)}</span>
+            <span class="pill pill-info tool-status" style="font-size:10.5px;padding:1px 6px">执行中…</span>
           </div>
-          <div class="tool-body">参数：\n${esc(JSON.stringify(data.arguments, null, 2))}</div>
+          <div class="nuwa-step-detail">工具：${esc(data.tool)}\n参数：\n${esc(JSON.stringify(data.arguments, null, 2))}</div>
         `;
-        inner.appendChild(card);
-        streamState.toolCards[data.call_id] = card;
+        streamState.procBody.appendChild(row);
+        streamState.toolCards[data.call_id] = row;
         scrollThreadBottom();
         return;
       }
 
       if (type === "TOOL_RESULT") {
-        const card = streamState.toolCards[data.call_id];
-        if (card) {
-          const badge = card.querySelector(".tool-status");
+        const row = streamState.toolCards[data.call_id];
+        if (row) {
+          const badge = row.querySelector(".tool-status");
           const ok = data.status === "OK" || data.status === "PAUSED_FOR_USER";
           badge.className = `pill ${ok ? "pill-ok" : "pill-err"} tool-status`;
-          badge.textContent = `${data.status} · ${data.latency_ms} ms`;
-          const body = card.querySelector(".tool-body");
+          badge.textContent = `${ok ? "✓" : data.status} ${data.latency_ms}ms`;
+          const body = row.querySelector(".nuwa-step-detail");
           body.textContent += `\n\n观测返回：\n${data.preview || ""}`;
         }
         scrollThreadBottom();
@@ -1551,16 +2039,11 @@
       }
 
       if (type === "MEMORY_COMPACTED") {
+        ensureTurnGroup();
         const badge = document.createElement("div");
-        badge.className = "live-status-bar";
-        badge.style.color = "var(--text-secondary)";
-        badge.style.fontSize = "12px";
-        badge.style.padding = "5px 10px";
-        badge.style.borderRadius = "8px";
-        badge.style.background = "rgba(139, 92, 246, 0.08)";
-        badge.style.border = "1px solid rgba(139, 92, 246, 0.22)";
-        badge.innerHTML = `<span>🧹</span><span>上下文记忆压缩（第 ${data.turn || ""} 轮）：清理 ${data.cleared_failures || 0} 条历史失败 · 掩码 ${data.masked_observations || 0} 条旧观测 · 节省约 <b>${(data.tokens_saved || 0).toLocaleString()}</b> tokens</span>`;
-        inner.appendChild(badge);
+        badge.className = "nuwa-step-line";
+        badge.innerHTML = `<div class="nuwa-step-head"><span style="color:var(--accent);font-size:11.5px">🧹 记忆压缩（第 ${data.turn || ""} 轮）：清理 ${data.cleared_failures || 0} 条失败 · 掩码 ${data.masked_observations || 0} 条旧观测 · 节省 ~${(data.tokens_saved || 0).toLocaleString()} tokens</span></div>`;
+        streamState.procBody.appendChild(badge);
         scrollThreadBottom();
         return;
       }
@@ -1570,8 +2053,38 @@
           streamState.statusEl.remove();
           streamState.statusEl = null;
         }
+        ensureTurnGroup();
         const rev = data.revision || 1;
         const isPartial = Boolean(data.partial || data.state === "PARTIAL");
+        finishTurnProcess(data.active_latency_ms, isPartial);
+
+        // Ensure final_answer is shown cleanly if no streaming assistant card existed
+        if (data.final_answer && !streamState.assistantEl) {
+          const ac = document.createElement("div");
+          ac.className = "assistant-card md-render";
+          ac.dataset.raw = data.final_answer;
+          ac.innerHTML = renderMarkdown(data.final_answer);
+          streamState.turnWrap.appendChild(ac);
+          streamState.assistantEl = ac;
+        }
+
+        // Clean answer footer (Copy + Model/Tokens + Clickable Web Sources)
+        const footer = document.createElement("div");
+        footer.className = "nuwa-answer-footer";
+        const urls = data.fetched_urls || [];
+        const srcLinks = urls.length
+          ? `<span style="color:var(--text-secondary)">🌐 ${urls.length} 个来源：${urls.slice(0, 3).map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);margin-right:6px">${esc(u.replace(/^https?:\/\//, "").slice(0, 32))}</a>`).join("")}</span>`
+          : "";
+        const rawCopy = (streamState.assistantEl && streamState.assistantEl.dataset.raw) || data.final_answer || "";
+        footer.innerHTML = `
+          <button class="nuwa-foot-btn" id="copyBtn_${esc(data.task_id)}_r${rev}">📋 复制回复</button>
+          <span>${esc(data.model_name || "")} · ${(data.total_tokens || 0).toLocaleString()} tokens · ${formatElapsed((data.active_latency_ms || 0) / 1000)}</span>
+          ${srcLinks}
+        `;
+        streamState.turnWrap.appendChild(footer);
+        const cbtn = footer.querySelector(`#copyBtn_${data.task_id}_r${rev}`);
+        if (cbtn) cbtn.onclick = () => copyTextToClipboard(cbtn, rawCopy);
+
         const staged = data.staged_files || [];
         const docxFile = staged.find((f) => f.toLowerCase().endsWith(".docx"));
         const reused = data.reused_steps || [];
@@ -1600,7 +2113,7 @@
           }
           ${
             skillsUsed.length
-              ? `<div style="font-size:12px;color:#38bdf8;margin-bottom:6px">🧩 渐进加载技能：${esc(skillsUsed.join(", "))}</div>`
+              ? `<div style="font-size:12px;color:#38bdf8;margin-bottom:6px">🧩 已应用技能：${esc(skillsUsed.join(", "))}</div>`
               : ""
           }
           ${
@@ -1623,7 +2136,7 @@
             <button class="btn" onclick="inspectRev(${rev})">🔍 在右侧查看详情</button>
           </div>
         `;
-        inner.appendChild(card);
+        streamState.turnWrap.appendChild(card);
         scrollThreadBottom();
         refreshTasks();
         inspectRev(rev, false);
@@ -1631,6 +2144,7 @@
       }
 
       if (type === "TASK_ERROR") {
+        stopTurnTimer();
         if (streamState.statusEl) {
           streamState.statusEl.remove();
           streamState.statusEl = null;
@@ -1690,6 +2204,7 @@
       const useLlm = execMode === "autonomous" || (health && health.model.api_key_configured);
 
       try {
+        closePlusMenu();
         const res = await apiPost("/api/tasks", {
           workspace_dir: currentWorkspace,
           text,
@@ -1697,12 +2212,16 @@
           enable_cache: true,
           execution_mode: execMode,
           access_mode: accessMode,
+          pinned_skills: [...pinnedSkills],
+          pinned_files: [...pinnedFiles],
           stream: true,
         });
         document.getElementById("homePrompt").value = "";
+        pinnedFiles = [];
+        renderPinnedChips();
         enterThreadView(res.task_id);
         document.getElementById("threadInner").innerHTML = "";
-        resetLiveStreamContainers();
+        resetLiveStreamContainers(true);
         connectEventStream(res.task_id, 0);
         await refreshTasks();
       } catch (e) {
@@ -1719,15 +2238,21 @@
       const useLlm = execMode === "autonomous" || (health && health.model.api_key_configured);
 
       try {
+        closePlusMenu();
         const res = await apiPost(`/api/tasks/${encodeURIComponent(activeTaskId)}/revise`, {
           text,
           use_llm: useLlm,
           enable_cache: true,
           execution_mode: execMode,
           access_mode: accessMode,
+          pinned_skills: [...pinnedSkills],
+          pinned_files: [...pinnedFiles],
           stream: true,
         });
         document.getElementById("followupPrompt").value = "";
+        pinnedFiles = [];
+        renderPinnedChips();
+        streamState.isLive = true;
         const afterMatch = (res.stream_url || "").match(/after=(\d+)/);
         const afterSeq = afterMatch ? parseInt(afterMatch[1], 10) : 0;
         connectEventStream(activeTaskId, afterSeq);
@@ -1741,7 +2266,7 @@
       stopEventStream();
       enterThreadView(taskId);
       document.getElementById("threadInner").innerHTML = "";
-      resetLiveStreamContainers();
+      resetLiveStreamContainers(false);
 
       try {
         const [hist, trace] = await Promise.all([
@@ -1758,6 +2283,7 @@
         if (trace.events && trace.events.length) {
           for (const ev of trace.events) handleStreamEvent(ev);
           if (trace.is_running) {
+            streamState.isLive = true;
             connectEventStream(taskId, trace.events.length);
           }
         } else {
@@ -2553,9 +3079,11 @@
 
     document.getElementById("homePrompt").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendFromHome(); }
+      if (e.key === "/" && !e.target.value.trim()) { setTimeout(() => togglePlusMenu(null, "home", "skills"), 0); }
     });
     document.getElementById("followupPrompt").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendFollowup(); }
+      if (e.key === "/" && !e.target.value.trim()) { setTimeout(() => togglePlusMenu(null, "thread", "skills"), 0); }
     });
 
     init();

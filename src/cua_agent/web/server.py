@@ -1042,13 +1042,21 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                     stream_mode = bool(body.get("stream", False))
                     execution_mode = str(body.get("execution_mode") or ("autonomous" if use_llm else "pipeline"))
                     access_mode = str(body.get("access_mode") or "full_with_confirm")
+                    pinned_skills = [str(s) for s in (body.get("pinned_skills") or []) if str(s).strip()]
+                    pinned_files = [str(f) for f in (body.get("pinned_files") or []) if str(f).strip()]
 
                     if stream_mode:
                         state.events.mark_running(task_id, True)
                         state.events.publish(
                             task_id,
                             "USER_MESSAGE",
-                            {"revision": 1, "text": user_text, "workspace": str(source_dir)},
+                            {
+                                "revision": 1,
+                                "text": user_text,
+                                "workspace": str(source_dir),
+                                "pinned_skills": pinned_skills,
+                                "pinned_files": pinned_files,
+                            },
                         )
 
                         def _bg_run() -> None:
@@ -1074,6 +1082,8 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                                             user_text=user_text,
                                             emit=lambda et, d: state.events.publish(task_id, et, d),
                                             is_revision=False,
+                                            pinned_skills=pinned_skills,
+                                            pinned_files=pinned_files,
                                         )
                                         state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
                                     else:
@@ -1133,6 +1143,8 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                     stream_mode = bool(body.get("stream", False))
                     execution_mode = str(body.get("execution_mode") or ("autonomous" if use_llm else "pipeline"))
                     access_mode = str(body.get("access_mode") or "full_with_confirm")
+                    pinned_skills = [str(s) for s in (body.get("pinned_skills") or []) if str(s).strip()]
+                    pinned_files = [str(f) for f in (body.get("pinned_files") or []) if str(f).strip()]
 
                     if stream_mode:
                         task_meta = state._base_runtime.repo.get_task(task_id)
@@ -1142,7 +1154,13 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                         state.events.publish(
                             task_id,
                             "USER_MESSAGE",
-                            {"revision": next_rev, "text": new_text, "workspace": task_meta["source_root"]},
+                            {
+                                "revision": next_rev,
+                                "text": new_text,
+                                "workspace": task_meta["source_root"],
+                                "pinned_skills": pinned_skills,
+                                "pinned_files": pinned_files,
+                            },
                         )
 
                         def _bg_revise() -> None:
@@ -1170,6 +1188,8 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                                             emit=lambda et, d: state.events.publish(task_id, et, d),
                                             is_revision=True,
                                             prior_context=f"上一轮用户指令：{task_meta['user_text']}",
+                                            pinned_skills=pinned_skills or list((task_meta.get("constraints") or {}).get("pinned_skills") or []),
+                                            pinned_files=pinned_files,
                                         )
                                         state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
                                     else:

@@ -368,3 +368,62 @@ def test_autonomous_ask_user_answer_endpoint_does_not_require_project_id(tmp_pat
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_pinned_skills_and_files_preload_directly_into_task_facts(tmp_path: Path) -> None:
+    from cua_agent.adapters.model import ModelAdapter, ModelResponse, ModelUsage
+    from cua_agent.core.autonomous import AutonomousWorkspaceAgent
+
+    seen_messages: list[list[dict[str, Any]]] = []
+
+    class _InspectPinnedModel(ModelAdapter):
+        @property
+        def mode(self) -> str:
+            return "mock"
+
+        @property
+        def model_name(self) -> str:
+            return "stub-pinned-model"
+
+        @property
+        def max_context_tokens(self) -> int:
+            return 64000
+
+        def chat(self, messages: list[dict[str, Any]], *, tools=None, temperature=0.0, max_tokens=2048) -> ModelResponse:
+            seen_messages.append(messages)
+            return ModelResponse(
+                text="已按预加载的 config-tuner 技能规范完成检查。",
+                reasoning="检查 pinned_skills_active",
+                tool_calls=[],
+                usage=ModelUsage(prompt_tokens=120, completion_tokens=30, total_tokens=150),
+            )
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "autoexec.cfg").write_text("sv_cheats 1\n", encoding="utf-8")
+    out_root = tmp_path / "out"
+    out_root.mkdir()
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    agent = AutonomousWorkspaceAgent(
+        work_dir=tmp_path / "work",
+        model=_InspectPinnedModel(),
+        max_turns=3,
+        project_root=PROJECT_ROOT,
+    )
+    res = agent.run_task(
+        task_id="TPIN1",
+        source_dir=ws,
+        output_root=out_root,
+        user_text="检查我的配置",
+        emit=lambda et, d: events.append((et, d)),
+        pinned_skills=["config-tuner"],
+        pinned_files=["autoexec.cfg"],
+    )
+    assert res["state"] == "SUCCEEDED"
+    assert "config-tuner" in res["loaded_skills"]
+    assert any(et == "SKILL_PINNED" and "config-tuner" in d["skills"] for et, d in events)
+    full_prompt = "\n".join(str(m.get("content", "")) for m in seen_messages[0])
+    assert "pinned_skills_active" in full_prompt
+    assert "workspace_find" in full_prompt  # full SKILL.md SOP pre-loaded!
+    assert "autoexec.cfg" in full_prompt

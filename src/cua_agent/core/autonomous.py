@@ -2113,14 +2113,20 @@ class AutonomousWorkspaceAgent:
         emit: EventCallback,
         is_revision: bool = False,
         prior_context: str = "",
+        pinned_skills: list[str] | None = None,
+        pinned_files: list[str] | None = None,
     ) -> dict[str, Any]:
         t0 = time.monotonic()
         source_root = AuthorizedRoot(source_dir, root_id=f"ws-{task_id}")
+        clean_pinned_skills = [str(s).strip() for s in (pinned_skills or []) if str(s).strip()]
+        clean_pinned_files = [str(f).strip() for f in (pinned_files or []) if str(f).strip()]
 
         constraints = {
             "task_id": task_id,
             "intent": "autonomous_workspace",
             "access_mode": self.access_mode,
+            "pinned_skills": clean_pinned_skills,
+            "pinned_files": clean_pinned_files,
             "scope": {"workspace": source_dir.name},
             "eligibility": {"all_of": []},
             "archive": {"include_types": []},
@@ -2197,15 +2203,37 @@ class AutonomousWorkspaceAgent:
         top_files = _list_directory_safe(source_root.root_path, max_depth=1, max_items=50)
         file_names_preview = ", ".join(f["name"] for f in top_files[:35])
 
+        # Pre-load user-pinned skills directly into active context (Layer 2 immediate disclosure)
+        pinned_skill_docs: dict[str, str] = {}
+        if clean_pinned_skills:
+            all_skill_map = {s.name.lower(): s for s in self.skill_registry.list_skills(only_enabled=False)}
+            for ps in clean_pinned_skills:
+                ent = all_skill_map.get(ps.lower())
+                if ent is not None:
+                    pinned_skill_docs[ent.name] = ent.body[:6000]
+                    if ent.name not in toolbox.loaded_skills:
+                        toolbox.loaded_skills.append(ent.name)
+            if pinned_skill_docs:
+                emit("SKILL_PINNED", {"skills": list(pinned_skill_docs.keys())})
+
         working_memory = AgentWorkingMemory()
         history: list[dict[str, Any]] = []
         if prior_context:
             history.append({"role": "assistant", "content": f"上一轮执行背景摘要：{prior_context}"})
+        pinned_files_line = (
+            f"用户重点指定文件：{', '.join(clean_pinned_files)}\n" if clean_pinned_files else ""
+        )
+        pinned_skills_line = (
+            f"用户已指定启用专家技能（完整 SOP 已预加载至 pinned_skills_active，请严格按其规范执行）：{', '.join(pinned_skill_docs.keys())}\n"
+            if pinned_skill_docs
+            else ""
+        )
         history.append(
             {
                 "role": "user",
                 "content": (
                     f"默认工作空间：{source_dir}（当前权限模式：{mode_desc}；顶层发现 {len(top_files)} 个文件：{file_names_preview}）。\n"
+                    f"{pinned_files_line}{pinned_skills_line}"
                     f"用户任务：{user_text}\n"
                     "请先思考并调用 `update_plan` 制定计划，再自主选择所需工具逐步完成任务。"
                 ),
@@ -2280,6 +2308,7 @@ class AutonomousWorkspaceAgent:
                     "staged_files": toolbox.staged_files,
                     "loaded_skills": toolbox.loaded_skills,
                     "available_skills": skill_catalog,
+                    **({"pinned_skills_active": pinned_skill_docs} if pinned_skill_docs else {}),
                     "long_term_memory": long_term_mem,
                     **working_memory.to_task_facts_fragment(),
                 }
