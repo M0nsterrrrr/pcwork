@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cua-agent"
+version = "0.1.0"
+description = "Cloud PC Office Agent & Task Execution Framework (MVP)"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.9,<3.0",
+    "pyyaml>=6.0",
+    "openpyxl>=3.1.5",
+    "python-docx>=1.1.2",
+    "pypdf>=5.0.0",
+    "reportlab>=4.2.0",
+    "duckdb>=1.1.0",
+    "sqlglot>=25.0.0",
+    "openai>=1.50.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[project.scripts]
+cua = "cua_agent.cli:main"
+cua-fixtures = "cua_agent.eval.fixtures_main:main"
+cua-eval = "cua_agent.eval.oracle:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"cua_agent.web" = ["static/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

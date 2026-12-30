@@ -1,0 +1,42 @@
+profile: synthetic_lab_mvp
+timezone: Asia/Shanghai
+
+runtime:
+  active_tasks: 1
+  max_plan_steps: 12
+  max_tool_calls: 40
+  max_model_calls: 24
+  max_local_repairs: 2
+  max_full_replans: 1
+  max_active_seconds: 300
+
+context:
+  soft_ratio: 0.70
+  rebuild_ratio: 0.90
+  preview_rows: 5
+  max_candidate_docs_per_turn: 6
+
+files:
+  max_input_files: 200
+  max_single_file_mib: 50
+  max_total_input_mib: 500
+  max_expanded_document_mib: 200
+  stable_read_retries: 2
+
+query:
+  engine: duckdb
+  sql_validator: sqlglot_select_whitelist
+  timeout_seconds: 15
+  engine_memory_mib: 512
+  max_output_rows: 100000
+  max_join_expansion_ratio: 5
+  external_access: false
+  lock_configuration: true
+
+policy:
+  dynamic_python: false
+  host_shell: false
+  network_tools: false
+  overwrite: false
+  cross_task_cache: false
+  allow_partial_by_default: false

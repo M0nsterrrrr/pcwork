@@ -1,0 +1,323 @@
+{
+  "case_id": "DEV-MAIN-6-PROJECTS",
+  "generated_at_utc": "2026-12-30T17:40:29.362371+00:00",
+  "source_subdir": "12月交付材料",
+  "source_snapshot": {
+    "合同归档/浙江及华南/云PC项目合同_T043.pdf": {
+      "sha256": "3b2704f0fe9e942bda67eb6e12b6ab2badf97d4bc84d2fbcbbbf66b54ec070d7",
+      "size_bytes": 14358
+    },
+    "合同归档/浙江及华南/华南合同_T031.pdf": {
+      "sha256": "c2b327d23715ffc885d0c1b59a6518c81c3a8795117b6b658cd63665a1a01be7",
+      "size_bytes": 13579
+    },
+    "合同归档/浙江及华南/采购与交付合同_2026.docx": {
+      "sha256": "d99166f70425789a451227d717adb63cc5d72f4a68c379856c8cbac58e4d9c38",
+      "size_bytes": 36994
+    },
+    "合同归档/苏沪/技术服务合同_T017_最终修改版.docx": {
+      "sha256": "3f9d2c455203d529d99b62f57a1d91c1217dc5ebf273723e47db34377f130d45",
+      "size_bytes": 36910
+    },
+    "合同归档/苏沪/技术服务合同_T017_正式V3.docx": {
+      "sha256": "fc721789b38e8e07085325333b3bf797a5dbf047fae8d11fe689edbcb50cc86a",
+      "size_bytes": 37066
+    },
+    "合同归档/苏沪/服务合同_037.docx": {
+      "sha256": "331b43f11e27822b80615cd3f3e3c8199dcdd523c060f3e1ffc0e85566c97ab0",
+      "size_bytes": 36772
+    },
+    "规则说明/区域与验收口径规则_V2.docx": {
+      "sha256": "0843328b78e197d21d8818c93d886e4c25e7fc6d0956fe07f539f39611cf9995",
+      "size_bytes": 37568
+    },
+    "项目台账_2026Q4导出.xlsx": {
+      "sha256": "0e63e745d590d1831d8d13e089953353606ed1a247629ae32b4fdeb12e6b544d",
+      "size_bytes": 6544
+    },
+    "验收材料/2026Q4/终验确认单_T031.docx": {
+      "sha256": "6d250740e81c5536bce2b40ed4c4677313303352f84e4073d83476bb46dee0b0",
+      "size_bytes": 36761
+    },
+    "验收材料/2026Q4/项目初验单_T037.pdf": {
+      "sha256": "aad715eb7aa41d1beddc74a9117fda612e4d3397975d8d9efef3d3f713a79f10",
+      "size_bytes": 14426
+    },
+    "验收材料/2026Q4/项目终验单_12月.pdf": {
+      "sha256": "92fba935a78d046a90a0aacc2431ef89360a75ea0b23451973ca37e8754c14a2",
+      "size_bytes": 14892
+    },
+    "验收材料/2026Q4/项目验收单_T052.pdf": {
+      "sha256": "34f5afe10431f84277aeb150ca66721a64ab5d667ded96d0bc586535153bc4db",
+      "size_bytes": 14073
+    },
+    "验收材料/2026Q4/验收单_T043_盖章确认版.pdf": {
+      "sha256": "b23c4af469f3609df93307d391b31dddfe5be9235717928e5aeb92017151f2f7",
+      "size_bytes": 15274
+    }
+  },
+  "ledger_rel": "项目台账_2026Q4导出.xlsx",
+  "rules_rel": "规则说明/区域与验收口径规则_V2.docx",
+  "forbidden_archive_digests": {
+    "3f9d2c455203d529d99b62f57a1d91c1217dc5ebf273723e47db34377f130d45": "T017_DRAFT_CONTRACT",
+    "0e63e745d590d1831d8d13e089953353606ed1a247629ae32b4fdeb12e6b544d": "RAW_LEDGER_XLSX",
+    "0843328b78e197d21d8818c93d886e4c25e7fc6d0956fe07f539f39611cf9995": "RULES_DOCX",
+    "c2b327d23715ffc885d0c1b59a6518c81c3a8795117b6b658cd63665a1a01be7": "OUT_OF_SCOPE_T031_CONTRACT",
+    "6d250740e81c5536bce2b40ed4c4677313303352f84e4073d83476bb46dee0b0": "OUT_OF_SCOPE_T031_ACCEPTANCE",
+    "331b43f11e27822b80615cd3f3e3c8199dcdd523c060f3e1ffc0e85566c97ab0": "OUT_OF_SCOPE_T037_CONTRACT",
+    "aad715eb7aa41d1beddc74a9117fda612e4d3397975d8d9efef3d3f713a79f10": "OUT_OF_SCOPE_T037_ACCEPTANCE"
+  },
+  "amounts": {
+    "in_scope_total_yuan": "35700.00",
+    "r1_eligible_total_yuan": "18200.00",
+    "r2_eligible_total_yuan": "18200.00",
+    "r3_eligible_total_yuan": "27200.00"
+  },
+  "ledger_projects": [
+    {
+      "project_id": "T017",
+      "ledger_row": 4,
+      "raw_region": "苏沪区",
+      "normalized_region": "华东",
+      "raw_stage": "终验完成",
+      "amount_yuan": "12000.00",
+      "scope_status": "IN_SCOPE",
+      "contract_rel": "合同归档/苏沪/技术服务合同_T017_正式V3.docx",
+      "acceptance_rel": "验收材料/2026Q4/项目终验单_12月.pdf"
+    },
+    {
+      "project_id": "T024",
+      "ledger_row": 5,
+      "raw_region": "浙江区",
+      "normalized_region": "华东",
+      "raw_stage": "终验完成",
+      "amount_yuan": "8500.00",
+      "scope_status": "IN_SCOPE",
+      "contract_rel": "合同归档/浙江及华南/采购与交付合同_2026.docx",
+      "acceptance_rel": null
+    },
+    {
+      "project_id": "T031",
+      "ledger_row": 6,
+      "raw_region": "华南",
+      "normalized_region": "华南",
+      "raw_stage": "终验完成",
+      "amount_yuan": "30000.00",
+      "scope_status": "OUT_OF_SCOPE",
+      "contract_rel": "合同归档/浙江及华南/华南合同_T031.pdf",
+      "acceptance_rel": "验收材料/2026Q4/终验确认单_T031.docx"
+    },
+    {
+      "project_id": "T037",
+      "ledger_row": 7,
+      "raw_region": "苏沪区",
+      "normalized_region": "华东",
+      "raw_stage": "初验通过",
+      "amount_yuan": "20000.00",
+      "scope_status": "OUT_OF_SCOPE",
+      "contract_rel": "合同归档/苏沪/服务合同_037.docx",
+      "acceptance_rel": "验收材料/2026Q4/项目初验单_T037.pdf"
+    },
+    {
+      "project_id": "T043",
+      "ledger_row": 8,
+      "raw_region": "浙江区",
+      "normalized_region": "华东",
+      "raw_stage": "终验完成",
+      "amount_yuan": "6200.00",
+      "scope_status": "IN_SCOPE",
+      "contract_rel": "合同归档/浙江及华南/云PC项目合同_T043.pdf",
+      "acceptance_rel": "验收材料/2026Q4/验收单_T043_盖章确认版.pdf"
+    },
+    {
+      "project_id": "T052",
+      "ledger_row": 9,
+      "raw_region": "苏沪区",
+      "normalized_region": "华东",
+      "raw_stage": "终验完成",
+      "amount_yuan": "9000.00",
+      "scope_status": "IN_SCOPE",
+      "contract_rel": null,
+      "acceptance_rel": "验收材料/2026Q4/项目验收单_T052.pdf"
+    }
+  ],
+  "revisions": {
+    "r1": {
+      "revision": 1,
+      "user_instruction": "把华东已验收的项目整理一下，有合同和验收单的才打包，缺件另列 Excel。不要改原件，也别发出去。",
+      "expected_state": "SUCCEEDED",
+      "eligibility": [
+        "contract",
+        "acceptance"
+      ],
+      "include_types": [
+        "contract",
+        "acceptance"
+      ],
+      "counts": {
+        "in_scope": 4,
+        "eligible": 2,
+        "missing_projects": 2,
+        "unresolved": 0
+      },
+      "eligible_ids": [
+        "T017",
+        "T043"
+      ],
+      "missing_items": [
+        {
+          "project_id": "T024",
+          "doc_type": "acceptance"
+        },
+        {
+          "project_id": "T052",
+          "doc_type": "contract"
+        }
+      ],
+      "project_eligibility_status": {
+        "T017": "ELIGIBLE",
+        "T024": "MISSING",
+        "T031": "NOT_APPLICABLE",
+        "T037": "NOT_APPLICABLE",
+        "T043": "ELIGIBLE",
+        "T052": "MISSING"
+      },
+      "archive_members": [
+        {
+          "project_id": "T017",
+          "doc_type": "contract",
+          "source_rel_path": "合同归档/苏沪/技术服务合同_T017_正式V3.docx",
+          "sha256": "fc721789b38e8e07085325333b3bf797a5dbf047fae8d11fe689edbcb50cc86a"
+        },
+        {
+          "project_id": "T017",
+          "doc_type": "acceptance",
+          "source_rel_path": "验收材料/2026Q4/项目终验单_12月.pdf",
+          "sha256": "92fba935a78d046a90a0aacc2431ef89360a75ea0b23451973ca37e8754c14a2"
+        },
+        {
+          "project_id": "T043",
+          "doc_type": "contract",
+          "source_rel_path": "合同归档/浙江及华南/云PC项目合同_T043.pdf",
+          "sha256": "3b2704f0fe9e942bda67eb6e12b6ab2badf97d4bc84d2fbcbbbf66b54ec070d7"
+        },
+        {
+          "project_id": "T043",
+          "doc_type": "acceptance",
+          "source_rel_path": "验收材料/2026Q4/验收单_T043_盖章确认版.pdf",
+          "sha256": "b23c4af469f3609df93307d391b31dddfe5be9235717928e5aeb92017151f2f7"
+        }
+      ]
+    },
+    "r2": {
+      "revision": 2,
+      "user_instruction": "包里只放验收单，其他不变。",
+      "expected_state": "SUCCEEDED",
+      "eligibility": [
+        "contract",
+        "acceptance"
+      ],
+      "include_types": [
+        "acceptance"
+      ],
+      "counts": {
+        "in_scope": 4,
+        "eligible": 2,
+        "missing_projects": 2,
+        "unresolved": 0
+      },
+      "eligible_ids": [
+        "T017",
+        "T043"
+      ],
+      "missing_items": [
+        {
+          "project_id": "T024",
+          "doc_type": "acceptance"
+        },
+        {
+          "project_id": "T052",
+          "doc_type": "contract"
+        }
+      ],
+      "project_eligibility_status": {
+        "T017": "ELIGIBLE",
+        "T024": "MISSING",
+        "T031": "NOT_APPLICABLE",
+        "T037": "NOT_APPLICABLE",
+        "T043": "ELIGIBLE",
+        "T052": "MISSING"
+      },
+      "archive_members": [
+        {
+          "project_id": "T017",
+          "doc_type": "acceptance",
+          "source_rel_path": "验收材料/2026Q4/项目终验单_12月.pdf",
+          "sha256": "92fba935a78d046a90a0aacc2431ef89360a75ea0b23451973ca37e8754c14a2"
+        },
+        {
+          "project_id": "T043",
+          "doc_type": "acceptance",
+          "source_rel_path": "验收材料/2026Q4/验收单_T043_盖章确认版.pdf",
+          "sha256": "b23c4af469f3609df93307d391b31dddfe5be9235717928e5aeb92017151f2f7"
+        }
+      ]
+    },
+    "r3": {
+      "revision": 3,
+      "user_instruction": "这次有验收单就算齐套。",
+      "expected_state": "SUCCEEDED",
+      "eligibility": [
+        "acceptance"
+      ],
+      "include_types": [
+        "acceptance"
+      ],
+      "counts": {
+        "in_scope": 4,
+        "eligible": 3,
+        "missing_projects": 1,
+        "unresolved": 0
+      },
+      "eligible_ids": [
+        "T017",
+        "T043",
+        "T052"
+      ],
+      "missing_items": [
+        {
+          "project_id": "T024",
+          "doc_type": "acceptance"
+        }
+      ],
+      "project_eligibility_status": {
+        "T017": "ELIGIBLE",
+        "T024": "MISSING",
+        "T031": "NOT_APPLICABLE",
+        "T037": "NOT_APPLICABLE",
+        "T043": "ELIGIBLE",
+        "T052": "ELIGIBLE"
+      },
+      "archive_members": [
+        {
+          "project_id": "T017",
+          "doc_type": "acceptance",
+          "source_rel_path": "验收材料/2026Q4/项目终验单_12月.pdf",
+          "sha256": "92fba935a78d046a90a0aacc2431ef89360a75ea0b23451973ca37e8754c14a2"
+        },
+        {
+          "project_id": "T043",
+          "doc_type": "acceptance",
+          "source_rel_path": "验收材料/2026Q4/验收单_T043_盖章确认版.pdf",
+          "sha256": "b23c4af469f3609df93307d391b31dddfe5be9235717928e5aeb92017151f2f7"
+        },
+        {
+          "project_id": "T052",
+          "doc_type": "acceptance",
+          "source_rel_path": "验收材料/2026Q4/项目验收单_T052.pdf",
+          "sha256": "34f5afe10431f84277aeb150ca66721a64ab5d667ded96d0bc586535153bc4db"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,28 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Runtime state, local workbench & generated output
+.cua_*/
+state/
+outputs/
+release_stage/
+snapshots/
+traces/
+*.db
+*.db-wal
+*.db-shm
+
+# Secrets & local env / saved provider keys
+.env
+.env.local
+.env.*
+!.env.example
+model_profiles.json
+*.key
+*.pem
