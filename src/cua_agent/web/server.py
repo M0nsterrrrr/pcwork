@@ -40,6 +40,7 @@ from cua_agent.core.contracts import (
 from cua_agent.core.memory import UserMemoryStore
 from cua_agent.core.runtime import AgentRuntime
 from cua_agent.core.skills import SkillRegistry
+from cua_agent.tools.mcp_client import MCPRegistry
 from cua_agent.tools.office_edit import detect_external_office_clis, pptx_read
 from cua_agent.tools.query import ControlledQueryEngine
 
@@ -415,6 +416,7 @@ class WorkbenchState:
             user_dir=self.work_dir / "skills",
         )
         self.memory = UserMemoryStore(work_dir=self.work_dir)
+        self.mcp = MCPRegistry(work_dir=self.work_dir)
         self._confirm_lock = threading.Lock()
         self._confirm_gates: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
 
@@ -490,6 +492,7 @@ class WorkbenchState:
             },
             "skills_enabled_count": len(self.skills.list_skills(only_enabled=True)),
             "memory_count": len(self.memory.list_items()),
+            "mcp_enabled_count": len([s for s in self.mcp.list_public_servers() if s["enabled"]]),
             "external_office_clis": detect_external_office_clis(),
         }
 
@@ -609,6 +612,10 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
 
                 if path == "/api/memory":
                     self._send_json(HTTPStatus.OK, {"items": state.memory.list_items()})
+                    return
+
+                if path == "/api/mcp":
+                    self._send_json(HTTPStatus.OK, {"servers": state.mcp.list_public_servers()})
                     return
 
                 if path == "/api/browse-dirs":
@@ -843,6 +850,84 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                     )
                     return
 
+                # POST /api/skills/import-github (import SKILL.md or scan skill repo from GitHub)
+                if path == "/api/skills/import-github":
+                    url = str(body.get("url") or "").strip()
+                    if not url:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "请粘贴 GitHub 链接。"})
+                        return
+                    res = state.skills.import_from_github(
+                        url,
+                        custom_name=body.get("custom_name"),
+                        import_all=bool(body.get("import_all", False)),
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            **res,
+                            "skills": [s.public_view() for s in state.skills.list_skills(only_enabled=False)],
+                        },
+                    )
+                    return
+
+                # POST /api/mcp (upsert / toggle / set_confirm / delete / import_json / discover)
+                if path == "/api/mcp":
+                    action = str(body.get("action") or "upsert")
+                    if action == "toggle":
+                        state.mcp.toggle_server(str(body["server_id"]), bool(body.get("enabled", True)))
+                    elif action == "set_confirm":
+                        state.mcp.set_require_confirm(str(body["server_id"]), bool(body.get("require_confirm", True)))
+                    elif action == "delete":
+                        state.mcp.delete_server(str(body["server_id"]))
+                    elif action == "discover":
+                        disc = state.mcp.discover_tools(str(body["server_id"]))
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {**disc, "servers": state.mcp.list_public_servers()},
+                        )
+                        return
+                    elif action == "import_json":
+                        imported = state.mcp.import_standard_json(
+                            str(body.get("raw_json") or ""),
+                            require_confirm=bool(body.get("require_confirm", True)),
+                        )
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": True,
+                                "imported_count": len(imported),
+                                "servers": state.mcp.list_public_servers(),
+                            },
+                        )
+                        return
+                    else:
+                        raw_args = body.get("args") or []
+                        if isinstance(raw_args, str):
+                            import shlex
+
+                            raw_args = shlex.split(raw_args) if raw_args.strip() else []
+                        raw_headers = body.get("headers") or {}
+                        if isinstance(raw_headers, str) and raw_headers.strip():
+                            raw_headers = json.loads(raw_headers)
+                        raw_env = body.get("env") or {}
+                        if isinstance(raw_env, str) and raw_env.strip():
+                            raw_env = json.loads(raw_env)
+                        state.mcp.upsert_server(
+                            server_id=str(body.get("server_id") or body.get("name") or ""),
+                            name=str(body.get("name") or body.get("server_id") or ""),
+                            transport=str(body.get("transport") or "stdio"),
+                            command=str(body.get("command") or ""),
+                            args=raw_args,
+                            env=raw_env if isinstance(raw_env, dict) else {},
+                            url=str(body.get("url") or ""),
+                            headers=raw_headers if isinstance(raw_headers, dict) else {},
+                            enabled=bool(body.get("enabled", True)),
+                            require_confirm=bool(body.get("require_confirm", True)),
+                        )
+                    self._send_json(HTTPStatus.OK, {"ok": True, "servers": state.mcp.list_public_servers()})
+                    return
+
                 # POST /api/skills (toggle / save / delete SKILL.md)
                 if path == "/api/skills":
                     action = str(body.get("action") or "save")
@@ -979,6 +1064,7 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                                             confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
                                             skill_registry=state.skills,
                                             memory_store=state.memory,
+                                            mcp_registry=state.mcp,
                                             project_root=state.project_root,
                                         )
                                         res_dict = agent.run_task(
@@ -1073,6 +1159,7 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                                             confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
                                             skill_registry=state.skills,
                                             memory_store=state.memory,
+                                            mcp_registry=state.mcp,
                                             project_root=state.project_root,
                                         )
                                         res_dict = agent.run_task(
@@ -1131,8 +1218,81 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "answer":
                     task_id = parts[2]
                     q_id = str(body["question_id"])
-                    choice = str(body["choice"])
-                    use_llm = bool(body.get("use_llm", False))
+                    choice = str(body["choice"]).strip()
+                    note = str(body.get("note") or "").strip()
+                    use_llm = bool(body.get("use_llm", True))
+                    access_mode = str(body.get("access_mode") or "full_with_confirm")
+
+                    task_meta = state._base_runtime.repo.get_task(task_id)
+                    intent = (task_meta.get("constraints") or {}).get("intent", "")
+                    pending_q = task_meta.get("pending_question") or {}
+
+                    # Autonomous ask_user clarification -> resume streaming AutonomousWorkspaceAgent!
+                    if intent == "autonomous_workspace" or "project_id" not in pending_q:
+                        answer_text = f"【用户已确认裁决】{choice}" + (f"\n补充说明：{note}" if note else "")
+                        next_rev = int(task_meta["active_revision"]) + 1
+                        after_cursor = len(state.events.load_events(task_id))
+                        state.events.mark_running(task_id, True)
+                        state.events.publish(
+                            task_id,
+                            "CLARIFICATION_ANSWERED",
+                            {"question_id": q_id, "choice": choice, "note": note},
+                        )
+                        state.events.publish(
+                            task_id,
+                            "USER_MESSAGE",
+                            {"revision": next_rev, "text": answer_text, "workspace": task_meta["source_root"]},
+                        )
+
+                        prior_ctx = (
+                            f"上一轮用户原始指令：{task_meta.get('user_text', '')}\n"
+                            f"上一轮模型向用户提出的业务裁决问题：{pending_q.get('text', '')}\n"
+                            f"用户已做出的明确选择：{choice}"
+                            + (f"\n用户补充说明：{note}" if note else "")
+                        )
+
+                        def _bg_resume_answer() -> None:
+                            try:
+                                with state.runtime_lock:
+                                    cfg = state.model_profiles.get_active_config()
+                                    model = OpenAICompatibleAdapter(cfg)
+                                    agent = AutonomousWorkspaceAgent(
+                                        work_dir=state.work_dir,
+                                        model=model,
+                                        access_mode=access_mode,
+                                        confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
+                                        skill_registry=state.skills,
+                                        memory_store=state.memory,
+                                        mcp_registry=state.mcp,
+                                        project_root=state.project_root,
+                                    )
+                                    res_dict = agent.run_task(
+                                        task_id=task_id,
+                                        source_dir=Path(task_meta["source_root"]),
+                                        output_root=Path(task_meta["output_root"]),
+                                        user_text=answer_text,
+                                        emit=lambda et, d: state.events.publish(task_id, et, d),
+                                        is_revision=True,
+                                        prior_context=prior_ctx,
+                                    )
+                                    state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
+                            except Exception as exc:
+                                state.events.publish(task_id, "TASK_ERROR", {"error": str(exc)})
+                            finally:
+                                state.events.mark_running(task_id, False)
+
+                        threading.Thread(target=_bg_resume_answer, daemon=True).start()
+                        self._send_json(
+                            HTTPStatus.ACCEPTED,
+                            {
+                                "task_id": task_id,
+                                "stream": True,
+                                "stream_url": f"/api/tasks/{task_id}/stream?after={after_cursor}",
+                            },
+                        )
+                        return
+
+                    # Legacy delivery_review pipeline clarification (e.g. T017 contract version disambiguation)
                     with state.runtime_lock:
                         rt = state.get_runtime(use_llm=use_llm, enable_cache=True)
                         res = rt.answer_question_and_resume(

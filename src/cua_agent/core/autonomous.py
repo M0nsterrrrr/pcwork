@@ -19,6 +19,8 @@ import os
 import re
 import shutil
 import string
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -62,6 +64,7 @@ from cua_agent.tools.files import (
     SnapshotManifest,
     _should_skip_dir,
 )
+from cua_agent.tools.mcp_client import MCPRegistry
 from cua_agent.tools.office import (
     extract_rules_from_docx,
     inspect_workbook,
@@ -116,10 +119,74 @@ _AUTONOMOUS_SYSTEM_PROMPT = """你是运行在用户本地 Windows 云 PC 上的
    - 生成或更新带公式的 Excel 用 `xlsx_write_sheet`，阅读或制作 PPT 演示文稿用 `pptx_read` / `pptx_create`。
 5. **避免无效重试与利用工作记忆**：
    - 关注系统事实中的 `failed_attempts_do_not_repeat`，严禁重复调用已经失败的路径或格式；若被压缩的历史观测需要回看，可调用 `obs_read(obs_id)` 读取原文。
-6. **敏感操作必须二次确认（带 Diff 预览与自动备份）**：
+6. **敏感操作必须二次确认（带 Diff/命令预览与自动备份）**：
    - 生成新文档、配置文件、表格、PPT 或迁移版式时，优先使用暂存区工具并自动发布；
-   - 如果用户明确要求直接写入、覆盖、移动、重命名或删除本机某个指定路径下的文件，可以调用 `local_write_file` / `local_move_or_delete`，运行时会自动生成 Diff 预览、弹窗请求用户二次确认并在改动前自动备份原件。
+   - 在全盘确认模式下，你拥有本机代码执行与文件操作能力：`local_write_file`、`local_move_or_delete`、`local_shell_exec`（PowerShell 命令）、`local_python_exec`（Python 脚本）与 `skill_install_from_url`（从 GitHub 或公开 URL 安装 `SKILL.md`）；所有高危操作都会自动弹出 NOCA 精确参数审批卡片，**展示完整 Diff 或完整命令/代码，经用户点击允许后才会真实执行**，绝不私自执行！
 7. **遇歧义主动澄清 & 证据门禁**：若存在版本冲突或关键需求不明确，调用 `ask_user` 请用户确认；任务结束时仅汇报真实落盘的文件与已核验事实，用清晰美观的 Markdown 总结交付结果。"""
+
+
+_HIGH_RISK_CMD_RE = re.compile(
+    r"(rm\s+-rf|remove-item[^\n]*-recurse|format\s+[a-z]:|shutdown\b|restart-computer|reg\s+delete|del\s+/[sqf]|invoke-expression|\biex\b|\|\s*(?:ba)?sh\b)",
+    re.IGNORECASE,
+)
+
+
+def _run_supervised_subprocess(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    timeout_seconds: int = 60,
+) -> dict[str, Any]:
+    """Run a user-approved command/script with strict timeout and full process-tree reaping (NOCA Process Supervision)."""
+    timeout_s = min(max(int(timeout_seconds or 60), 5), 180)
+    t0 = time.monotonic()
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_s)
+        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        return {
+            "status": "OK" if proc.returncode == 0 else "ERROR",
+            "returncode": proc.returncode,
+            "cwd": str(cwd),
+            "elapsed_ms": elapsed_ms,
+            "stdout": (stdout or "")[:16000],
+            "stderr": (stderr or "")[:8000],
+            "timed_out": False,
+        }
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=5,
+                )
+            except Exception:
+                proc.kill()
+        else:
+            proc.kill()
+        try:
+            stdout, stderr = proc.communicate(timeout=3)
+        except Exception:
+            stdout, stderr = "", ""
+        return {
+            "status": "ERROR",
+            "returncode": -1,
+            "cwd": str(cwd),
+            "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "stdout": (stdout or "")[:8000],
+            "stderr": (stderr or "")[:4000],
+            "timed_out": True,
+            "message": f"执行超时（超过 {timeout_s} 秒），已自动回收进程树。",
+        }
 
 
 def _read_text_for_diff(path: Path, max_bytes: int = 262144) -> str | None:
@@ -597,6 +664,7 @@ class AutonomousToolbox:
         memory_store: UserMemoryStore | None = None,
         backup_dir: Path | None = None,
         subagent_model: ModelAdapter | None = None,
+        mcp_registry: MCPRegistry | None = None,
     ) -> None:
         self.source_root = source_root
         self.stage_dir = stage_dir
@@ -607,6 +675,11 @@ class AutonomousToolbox:
         self.memory_store = memory_store
         self.backup_dir = backup_dir or (snapshot_dir.parent / "_backups")
         self.subagent_model = subagent_model
+        self.mcp_registry = mcp_registry
+        self._mcp_schemas: list[dict[str, Any]] = []
+        self._mcp_routing: dict[str, dict[str, Any]] = {}
+        if self.mcp_registry is not None:
+            self._mcp_schemas, self._mcp_routing = self.mcp_registry.collect_enabled_openai_tools()
         self.task_id = task_id
         self.revision = revision
         self.emit = emit
@@ -1331,8 +1404,57 @@ class AutonomousToolbox:
                             },
                         },
                     },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "local_shell_exec",
+                            "description": "【高危敏感操作·需用户二次确认】在本机 Windows PowerShell 中执行指定命令（如安装依赖、运行构建/测试、调用 CLI 等），弹窗展示完整命令与目录，经用户点击允许后执行并带超时进程树回收。",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "command": {"type": "string", "description": "要执行的 PowerShell 命令"},
+                                    "cwd": {"type": "string", "description": "可选工作目录，默认当前工作空间"},
+                                    "timeout_seconds": {"type": "integer", "default": 60},
+                                },
+                                "required": ["command"],
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "local_python_exec",
+                            "description": "【高危敏感操作·需用户二次确认】使用本机 Python 环境执行一段 Python 脚本（用于复杂数据处理、批量文件操作或代码验证），弹窗展示完整源码经用户确认后执行。",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "code": {"type": "string", "description": "完整 Python 源码"},
+                                    "cwd": {"type": "string", "description": "可选工作目录，默认当前工作空间"},
+                                    "timeout_seconds": {"type": "integer", "default": 60},
+                                },
+                                "required": ["code"],
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "skill_install_from_url",
+                            "description": "【敏感操作·需用户二次确认】从 GitHub（SKILL.md / 目录 / 仓库）或公开 HTTPS SKILL.md 链接拉取预览并安装到本地专家技能库（弹窗展示技能内容，经用户确认后写入）。",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "url": {"type": "string", "description": "GitHub 或公开 HTTPS SKILL.md 链接"},
+                                    "custom_name": {"type": "string", "description": "可选自定义技能标识名"},
+                                },
+                                "required": ["url"],
+                            },
+                        },
+                    },
                 ]
             )
+        if self._mcp_schemas:
+            schemas.extend(self._mcp_schemas)
         return schemas
 
     def _safe_stage_filename(self, filename: str, required_exts: tuple[str, ...]) -> str:
@@ -1776,6 +1898,147 @@ class AutonomousToolbox:
                     "backup_id": backup_meta["backup_id"] if backup_meta else None,
                 }
 
+            if name == "local_shell_exec":
+                command = str(args.get("command") or "").strip()
+                if not command:
+                    return {"status": "ERROR", "message": "command 不能为空。"}
+                cwd = (
+                    Path(str(args["cwd"])).expanduser().resolve()
+                    if args.get("cwd")
+                    else self.source_root.root_path
+                )
+                if not cwd.exists() or not cwd.is_dir():
+                    return {"status": "ERROR", "message": f"工作目录不存在：{cwd}"}
+                timeout_s = min(max(int(args.get("timeout_seconds") or 60), 5), 180)
+                is_critical = bool(_HIGH_RISK_CMD_RE.search(command))
+                summary = (
+                    "【极高危命令警告】检测到潜在破坏性或远程管道执行特征！请务必仔细核对下方完整命令后再决定是否允许："
+                    if is_critical
+                    else f"即将以 PowerShell 在目录 `{cwd}` 中执行命令（超时 {timeout_s}s）："
+                )
+                ok, msg, _ = self._require_sensitive_confirmation(
+                    action_type="LOCAL_SHELL_EXEC",
+                    summary=summary,
+                    source_path=str(cwd),
+                    target_path="powershell.exe",
+                    risk_level="CRITICAL" if is_critical else "HIGH",
+                    exact_args={"command": command, "cwd": str(cwd), "timeout_seconds": timeout_s},
+                    diff_preview=f"# 工作目录: {cwd}\n$ {command}",
+                    backup_will_be_created=False,
+                )
+                if not ok:
+                    return {"status": "DENIED_BY_USER", "message": msg}
+                shell_cmd = (
+                    ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]
+                    if os.name == "nt"
+                    else ["sh", "-c", command]
+                )
+                res = _run_supervised_subprocess(shell_cmd, cwd=cwd, timeout_seconds=timeout_s)
+                res["approved_by_user"] = True
+                return res
+
+            if name == "local_python_exec":
+                code = str(args.get("code") or "")
+                if not code.strip():
+                    return {"status": "ERROR", "message": "code 不能为空。"}
+                cwd = (
+                    Path(str(args["cwd"])).expanduser().resolve()
+                    if args.get("cwd")
+                    else self.source_root.root_path
+                )
+                if not cwd.exists() or not cwd.is_dir():
+                    return {"status": "ERROR", "message": f"工作目录不存在：{cwd}"}
+                timeout_s = min(max(int(args.get("timeout_seconds") or 60), 5), 180)
+                code_sha = hashlib.sha256(code.encode("utf-8")).hexdigest()[:16]
+                ok, msg, _ = self._require_sensitive_confirmation(
+                    action_type="LOCAL_PYTHON_EXEC",
+                    summary=f"即将在目录 `{cwd}` 中使用本机 Python 执行脚本（共 {len(code.splitlines())} 行 · 超时 {timeout_s}s）：",
+                    source_path=str(cwd),
+                    target_path=sys.executable,
+                    risk_level="HIGH",
+                    exact_args={"code_sha256": code_sha, "cwd": str(cwd), "timeout_seconds": timeout_s},
+                    diff_preview=code[:3600] + ("\n... [代码预览已截断]" if len(code) > 3600 else ""),
+                    backup_will_be_created=False,
+                )
+                if not ok:
+                    return {"status": "DENIED_BY_USER", "message": msg}
+                exec_dir = self.stage_dir / "_exec"
+                exec_dir.mkdir(parents=True, exist_ok=True)
+                script_file = exec_dir / f"py_{uuid.uuid4().hex[:8]}.py"
+                script_file.write_text(code, encoding="utf-8")
+                res = _run_supervised_subprocess([sys.executable, str(script_file)], cwd=cwd, timeout_seconds=timeout_s)
+                res["approved_by_user"] = True
+                return res
+
+            if name == "skill_install_from_url":
+                if self.skill_registry is None:
+                    return {"status": "ERROR", "message": "当前运行模式未挂载技能库。"}
+                url = str(args.get("url") or "").strip()
+                custom_name = args.get("custom_name")
+                if not url:
+                    return {"status": "ERROR", "message": "url 不能为空。"}
+
+                # Preview content BEFORE requesting confirmation so user inspects untrusted remote SKILL.md!
+                is_gh = "github.com" in url.lower() or "raw.githubusercontent.com" in url.lower()
+                fetched_preview = ""
+                fetched_text = ""
+                if not is_gh:
+                    wf = web_fetch(url, max_chars=40000)
+                    if wf.get("status") != "OK":
+                        return {"status": "ERROR", "message": f"无法抓取远程技能内容：{wf.get('message')}"}
+                    fetched_text = str(wf.get("text") or "")
+                    fetched_preview = fetched_text[:2500]
+                else:
+                    fetched_preview = f"GitHub 技能链接：{url}\n（批准后将通过官方 GitHub 接口安全拉取并写入用户技能目录）"
+
+                ok, msg, _ = self._require_sensitive_confirmation(
+                    action_type="SKILL_INSTALL",
+                    summary=f"【安装外部技能确认】即将从远程链接安装专家技能到本地 NuwaWork 技能库：{url}",
+                    source_path=url,
+                    target_path=str(self.skill_registry.user_dir),
+                    risk_level="HIGH",
+                    exact_args={"url": url, "custom_name": custom_name},
+                    diff_preview=fetched_preview,
+                    backup_will_be_created=False,
+                )
+                if not ok:
+                    return {"status": "DENIED_BY_USER", "message": msg}
+
+                if is_gh:
+                    imp = self.skill_registry.import_from_github(url, custom_name=custom_name, import_all=False)
+                    return {"status": "OK", "approved_by_user": True, **imp}
+                # Non-GitHub public SKILL.md URL -> save cleanly as user skill
+                fallback = Path(url.split("?")[0]).stem or "remote-skill"
+                entry = self.skill_registry._install_raw_skill_text(
+                    fetched_text,
+                    origin_url=url,
+                    path_hint=url,
+                    fallback_name=fallback,
+                    custom_name=custom_name,
+                )
+                return {"status": "OK", "approved_by_user": True, "mode": "imported", "imported": [entry.public_view()]}
+
+            if name in self._mcp_routing and self.mcp_registry is not None:
+                route = self._mcp_routing[name]
+                if route.get("require_confirm", True):
+                    ok, msg, _ = self._require_sensitive_confirmation(
+                        action_type="MCP_TOOL_CALL",
+                        summary=f"【外部 MCP 工具调用】服务器 `{route['server_name']}` → 工具 `{route['tool_name']}`",
+                        source_path=f"mcp://{route['server_id']}",
+                        target_path=route["tool_name"],
+                        risk_level="MEDIUM",
+                        exact_args={"server_id": route["server_id"], "tool_name": route["tool_name"], "arguments": args},
+                        diff_preview=json.dumps(args or {}, ensure_ascii=False, indent=2)[:2400],
+                        backup_will_be_created=False,
+                    )
+                    if not ok:
+                        return {"status": "DENIED_BY_USER", "message": msg}
+                return self.mcp_registry.call_tool(
+                    server_id=route["server_id"],
+                    tool_name=route["tool_name"],
+                    arguments=args or {},
+                )
+
             return {"status": "ERROR", "code": ErrorCode.POLICY_DENIED.value, "message": f"未知工具：{name}"}
         except (FileBoundaryError, QueryRejectedError) as exc:
             return {"status": "ERROR", "code": exc.code.value, "message": exc.message}
@@ -1796,6 +2059,7 @@ class AutonomousWorkspaceAgent:
         confirm_callback: ConfirmCallback | None = None,
         skill_registry: SkillRegistry | None = None,
         memory_store: UserMemoryStore | None = None,
+        mcp_registry: MCPRegistry | None = None,
         project_root: Path | None = None,
     ) -> None:
         self.work_dir = work_dir
@@ -1813,6 +2077,7 @@ class AutonomousWorkspaceAgent:
             user_dir=self.work_dir / "skills",
         )
         self.memory_store = memory_store or UserMemoryStore(work_dir=self.work_dir)
+        self.mcp_registry = mcp_registry or MCPRegistry(work_dir=self.work_dir)
         self.backup_dir = self.work_dir / "backups"
 
     def _invoke_model(
@@ -1913,6 +2178,7 @@ class AutonomousWorkspaceAgent:
             memory_store=self.memory_store,
             backup_dir=self.backup_dir,
             subagent_model=self.model,
+            mcp_registry=self.mcp_registry,
             task_id=task_id,
             revision=rev,
             emit=emit,

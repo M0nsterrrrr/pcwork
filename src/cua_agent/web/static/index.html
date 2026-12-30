@@ -513,8 +513,9 @@
         <button class="nav-btn primary-new" onclick="goHome()">⊕&nbsp; 新建任务</button>
         <button class="nav-btn" onclick="openModelModal()">⚙&nbsp; 模型与接口配置 <span class="nav-tag">12家</span></button>
         <button class="nav-btn" onclick="openSkillsModal()">🧩&nbsp; 专家技能库 <span class="nav-tag" id="sbSkillTag">SKILL</span></button>
+        <button class="nav-btn" onclick="openMcpModal()">🔌&nbsp; MCP 工具总线 <span class="nav-tag" id="sbMcpTag">0</span></button>
         <button class="nav-btn" onclick="openMemoryModal()">🧠&nbsp; 长期记忆库 <span class="nav-tag" id="sbMemTag">0</span></button>
-        <button class="nav-btn" onclick="openCapabilitiesModal()">✨&nbsp; 原子工具清单 <span class="nav-tag">25</span></button>
+        <button class="nav-btn" onclick="openCapabilitiesModal()">✨&nbsp; 原子工具清单 <span class="nav-tag">28</span></button>
         <button class="nav-btn" onclick="openSecurityModal()">🛡&nbsp; 安全隔离状态</button>
         <button class="nav-btn" onclick="openEvalModal()">📊&nbsp; 25场景实测报告</button>
       </div>
@@ -995,6 +996,10 @@
       if (health.memory_count !== undefined) {
         const mt = document.getElementById("sbMemTag");
         if (mt) mt.textContent = `${health.memory_count}`;
+      }
+      if (health.mcp_enabled_count !== undefined) {
+        const mcpt = document.getElementById("sbMcpTag");
+        if (mcpt) mcpt.textContent = `${health.mcp_enabled_count}接入`;
       }
     }
 
@@ -1478,24 +1483,36 @@
         const q = data.question;
         const box = document.createElement("div");
         box.className = "clarify-card";
+        box.id = `ask_card_${q.question_id}`;
         box.innerHTML = `
           <div style="font-weight:600;color:var(--amber);margin-bottom:6px">⏸ 模型请求业务裁决（${esc(q.reason || "CLARIFY")}）</div>
-          <div style="margin-bottom:8px">${esc(q.text)}</div>
-          ${(q.options || [])
-            .map(
-              (opt, idx) => `
-            <label class="clarify-opt">
-              <input type="radio" name="ask_${esc(q.question_id)}" value="${esc(opt)}" ${idx === 0 ? "checked" : ""} />
-              <span>${esc(opt)}</span>
-            </label>`
-            )
-            .join("")}
-          <div style="margin-top:10px">
-            <button class="btn btn-accent" onclick="answerClarification('${esc(q.question_id)}')">确认并继续</button>
+          <div style="margin-bottom:8px;line-height:1.55">${esc(q.text)}</div>
+          <div id="ask_ctrl_${esc(q.question_id)}">
+            ${(q.options || [])
+              .map(
+                (opt, idx) => `
+              <label class="clarify-opt">
+                <input type="radio" name="ask_${esc(q.question_id)}" value="${esc(opt)}" ${idx === 0 ? "checked" : ""} />
+                <span>${esc(opt)}</span>
+              </label>`
+              )
+              .join("")}
+            <input id="ask_note_${esc(q.question_id)}" placeholder="补充说明（可选，例如自定义路径或附加要求）…" style="width:100%;margin-top:8px;background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:7px 10px;border-radius:7px;font-size:12px" />
+            <div style="margin-top:10px">
+              <button class="btn btn-accent" id="ask_btn_${esc(q.question_id)}" onclick="answerClarification('${esc(q.question_id)}')">确认并继续</button>
+            </div>
           </div>
         `;
         inner.appendChild(box);
         scrollThreadBottom();
+        return;
+      }
+
+      if (type === "CLARIFICATION_ANSWERED") {
+        const ctrl = document.getElementById(`ask_ctrl_${data.question_id}`);
+        if (ctrl) {
+          ctrl.innerHTML = `<span class="pill pill-ok">✅ 已确认裁决：${esc(data.choice || "")}${data.note ? `（补充：${esc(data.note)}）` : ""}</span>`;
+        }
         return;
       }
 
@@ -1918,16 +1935,33 @@
 
     async function answerClarification(qid) {
       const sel = document.querySelector(`input[name="ask_${qid}"]:checked`);
-      if (!sel) return;
+      if (!sel) return showToast("请先选择一个处理选项");
+      const noteEl = document.getElementById(`ask_note_${qid}`);
+      const btnEl = document.getElementById(`ask_btn_${qid}`);
+      const note = noteEl ? noteEl.value.trim() : "";
+      const accessMode = document.getElementById("accessModeSelect").value;
+      if (btnEl) btnEl.disabled = true;
       try {
-        await apiPost(`/api/tasks/${encodeURIComponent(activeTaskId)}/answer`, {
+        const res = await apiPost(`/api/tasks/${encodeURIComponent(activeTaskId)}/answer`, {
           question_id: qid,
           choice: sel.value,
+          note,
           use_llm: true,
+          access_mode: accessMode,
         });
-        showToast("已确认裁决");
-        await openTask(activeTaskId);
-      } catch (e) { showToast("提交失败: " + e.message); }
+        showToast("已提交裁决，模型正在继续执行…");
+        if (res.stream_url) {
+          const afterMatch = res.stream_url.match(/after=(\d+)/);
+          const afterSeq = afterMatch ? parseInt(afterMatch[1], 10) : 0;
+          connectEventStream(activeTaskId, afterSeq);
+          await refreshTasks();
+        } else {
+          await openTask(activeTaskId);
+        }
+      } catch (e) {
+        if (btnEl) btnEl.disabled = false;
+        showToast("提交失败: " + e.message, 4500);
+      }
     }
 
     async function recoverActiveTask() {
@@ -2020,37 +2054,82 @@
       }
     }
 
+    let ghSkillCandidates = [];
+    let ghLastUrl = "";
+
     function renderSkillsModalBody(skills) {
       const enabledCnt = skills.filter((s) => s.enabled).length;
       const st = document.getElementById("sbSkillTag");
       if (st) st.textContent = `${enabledCnt}启用`;
       const cards = skills
-        .map(
-          (s) => `
+        .map((s) => {
+          const isRemovable = s.source === "user" || s.source === "github";
+          const srcLabel = s.source === "github" ? "GitHub" : s.source === "user" ? "自定义" : "内置";
+          const srcCls = s.source === "github" ? "pill-ok" : s.source === "user" ? "pill-info" : "pill-muted";
+          return `
           <div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--bg-elevated)">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;flex-wrap:wrap">
               <div>
                 <b style="color:var(--text-primary)">${esc(s.name)}</b>
-                <span class="pill ${s.source === "user" ? "pill-info" : "pill-muted"}" style="margin-left:6px">${s.source === "user" ? "自定义" : "内置"}</span>
+                <span class="pill ${srcCls}" style="margin-left:6px">${srcLabel}</span>
               </div>
               <div style="display:flex;gap:6px;align-items:center">
-                <button class="btn" style="padding:2px 8px;font-size:11px" onclick="toggleSkill('${esc(s.name)}', ${!s.enabled})">${s.enabled ? "✅ 已启用（点击停用）" : "○ 已停用（点击启用）"}</button>
-                ${s.source === "user" ? `<button class="btn" style="padding:2px 8px;font-size:11px;color:var(--red)" onclick="deleteSkill('${esc(s.name)}')">删除</button>` : ""}
+                <button class="btn" style="padding:2px 8px;font-size:11px" onclick="toggleSkill('${esc(s.name)}', ${!s.enabled})">${s.enabled ? "✅ 已启用（停用）" : "○ 已停用（启用）"}</button>
+                ${s.origin_url ? `<button class="btn" style="padding:2px 8px;font-size:11px" onclick="importGithubSkillUrl('${esc(s.origin_url)}', '${esc(s.name)}')">↻ 更新</button>` : ""}
+                ${isRemovable ? `<button class="btn" style="padding:2px 8px;font-size:11px;color:var(--red)" onclick="deleteSkill('${esc(s.name)}')">删除</button>` : ""}
               </div>
             </div>
             <div style="font-size:12px;color:var(--text-secondary);margin-bottom:4px">${esc(s.description)}</div>
             ${(s.triggers || []).length ? `<div style="font-size:11px;color:var(--text-muted)">触发词：${esc(s.triggers.join(" / "))}</div>` : ""}
-          </div>`
-        )
+            ${s.origin_url ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;word-break:break-all">来源：<a href="${esc(s.origin_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">${esc(s.origin_url)}</a></div>` : ""}
+          </div>`;
+        })
         .join("");
+
+      const candHtml = ghSkillCandidates.length
+        ? `
+          <div style="margin-top:10px;border:1px solid rgba(139,92,246,0.35);border-radius:8px;padding:9px 10px;background:rgba(139,92,246,0.06)">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+              <span style="font-size:12px;font-weight:600;color:var(--accent)">📦 在该 GitHub 目录发现了 ${ghSkillCandidates.length} 个候选技能：</span>
+              <button class="btn btn-accent" style="padding:2px 9px;font-size:11px" onclick="importAllFromLastGithub()">一键批量导入（最多15个）</button>
+            </div>
+            <div style="max-height:170px;overflow:auto;display:flex;flex-direction:column;gap:5px">
+              ${ghSkillCandidates
+                .map(
+                  (c) => `
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;padding:4px 6px;border-radius:6px;background:var(--bg-surface)">
+                    <span style="font-family:var(--mono)">${esc(c.name)} <span style="color:var(--text-muted)">(${esc(c.path)})</span></span>
+                    <button class="btn btn-green" style="padding:2px 8px;font-size:11px" onclick="importGithubSkillUrl('${esc(c.url)}')">导入</button>
+                  </div>`
+                )
+                .join("")}
+            </div>
+          </div>`
+        : "";
 
       document.getElementById("infoModalBody").innerHTML = `
         <p style="color:var(--text-secondary);margin-top:0;font-size:12.5px;line-height:1.55">
           启动时仅将启用技能的名称与简介暴露给模型（~30 tokens/个），任务命中后再由模型调用 <code>skill_load</code> 按需加载完整 SOP。
         </p>
+
+        <div style="border:1px solid rgba(56,189,248,0.35);border-radius:10px;padding:10px 12px;margin-bottom:12px;background:rgba(56,189,248,0.06)">
+          <div style="font-weight:600;font-size:12.5px;color:#38bdf8;margin-bottom:6px">🐙 从 GitHub 一键导入社区 SKILL.md 扩展</div>
+          <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:7px">
+            支持粘贴任意 <code>SKILL.md</code> 文件链接、技能目录 <code>tree/</code> 链接或整个仓库地址（自动走本机代理，严格限制 GitHub 官方域名）。
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <input id="ghSkillUrl" value="${esc(ghLastUrl)}" placeholder="https://github.com/owner/repo/blob/main/skills/xxx/SKILL.md 或仓库链接" style="flex:1;min-width:240px;background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:7px 10px;border-radius:7px;font-size:12px" />
+            <input id="ghSkillCustomName" placeholder="可选别名" style="width:110px;background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:7px 8px;border-radius:7px;font-size:12px" />
+            <button class="btn btn-accent" id="ghImportBtn" onclick="submitGithubSkillImport()">导入 / 扫描</button>
+          </div>
+          <div id="ghImportStatus" style="font-size:11.5px;margin-top:6px;color:var(--text-muted)"></div>
+          ${candHtml}
+        </div>
+
         ${cards}
+
         <details style="margin-top:12px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--bg-elevated)">
-          <summary style="cursor:pointer;font-weight:600;color:var(--accent)">＋ 新建自定义 SKILL.md 技能</summary>
+          <summary style="cursor:pointer;font-weight:600;color:var(--accent)">＋ 手动编写自定义 SKILL.md 技能</summary>
           <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
             <input id="newSkillName" placeholder="技能英文标识，如 weekly-report" style="background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:7px 10px;border-radius:7px;font-size:12.5px" />
             <input id="newSkillDesc" placeholder="一句话说明该技能适用场景（Layer 1 索引）" style="background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:7px 10px;border-radius:7px;font-size:12.5px" />
@@ -2059,6 +2138,206 @@
             <button class="btn btn-accent" style="align-self:flex-start" onclick="saveNewSkill()">保存 SKILL.md</button>
           </div>
         </details>`;
+    }
+
+    async function submitGithubSkillImport() {
+      const url = document.getElementById("ghSkillUrl").value.trim();
+      const customName = document.getElementById("ghSkillCustomName").value.trim();
+      if (!url) return showToast("请先粘贴 GitHub 链接");
+      ghLastUrl = url;
+      const st = document.getElementById("ghImportStatus");
+      const btn = document.getElementById("ghImportBtn");
+      if (btn) btn.disabled = true;
+      if (st) { st.style.color = "var(--accent)"; st.textContent = "⏳ 正在从 GitHub 抓取并解析 SKILL.md…"; }
+      try {
+        const res = await apiPost("/api/skills/import-github", { url, custom_name: customName || null, import_all: false });
+        if (res.mode === "catalog") {
+          ghSkillCandidates = res.candidates || [];
+          renderSkillsModalBody(res.skills || []);
+          showToast(`扫描到 ${ghSkillCandidates.length} 个候选技能，请点击单个导入或批量导入`);
+        } else {
+          ghSkillCandidates = [];
+          renderSkillsModalBody(res.skills || []);
+          const names = (res.imported || []).map((x) => x.name).join(", ");
+          showToast(`✅ 已成功从 GitHub 导入技能：${names}`, 4000);
+        }
+      } catch (e) {
+        if (st) { st.style.color = "var(--red)"; st.textContent = `❌ 导入失败：${e.message}`; }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function importGithubSkillUrl(url, customName) {
+      showToast("⏳ 正在从 GitHub 拉取技能…");
+      try {
+        const res = await apiPost("/api/skills/import-github", { url, custom_name: customName || null, import_all: false });
+        renderSkillsModalBody(res.skills || []);
+        const names = (res.imported || []).map((x) => x.name).join(", ");
+        showToast(`✅ 已导入/更新技能：${names}`, 4000);
+      } catch (e) {
+        showToast("拉取失败: " + e.message, 4500);
+      }
+    }
+
+    async function importAllFromLastGithub() {
+      if (!ghLastUrl) return;
+      showToast("⏳ 正在批量从 GitHub 导入技能…");
+      try {
+        const res = await apiPost("/api/skills/import-github", { url: ghLastUrl, import_all: true });
+        ghSkillCandidates = [];
+        renderSkillsModalBody(res.skills || []);
+        showToast(`✅ 已批量导入 ${(res.imported || []).length} 个 GitHub 技能！`, 4500);
+      } catch (e) {
+        showToast("批量导入失败: " + e.message, 4500);
+      }
+    }
+
+    async function openMcpModal() {
+      document.getElementById("infoModalTitle").textContent = "🔌 MCP 外部工具总线（stdio / Streamable HTTP）";
+      document.getElementById("infoModalBody").innerHTML = `<div style="color:var(--text-muted)">正在加载 MCP 服务器列表…</div>`;
+      document.getElementById("infoModal").classList.add("open");
+      try {
+        const res = await apiGet("/api/mcp");
+        renderMcpModalBody(res.servers || []);
+      } catch (e) {
+        document.getElementById("infoModalBody").innerHTML = `<div style="color:var(--red)">加载失败：${esc(e.message)}</div>`;
+      }
+    }
+
+    function renderMcpModalBody(servers) {
+      const enCnt = servers.filter((s) => s.enabled).length;
+      const mcpt = document.getElementById("sbMcpTag");
+      if (mcpt) mcpt.textContent = `${enCnt}接入`;
+
+      const listHtml = servers.length
+        ? servers
+            .map((s) => {
+              const ep = s.transport === "http" ? s.url : `${s.command} ${(s.args || []).join(" ")}`;
+              const toolsPreview = (s.cached_tools || []).length
+                ? `<div style="font-size:11.5px;color:var(--green);margin-top:5px">已发现 ${s.cached_tools.length} 个工具：${esc(s.cached_tools.map((t) => t.name).slice(0, 8).join(", "))}</div>`
+                : "";
+              return `
+              <div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--bg-elevated)">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+                  <div>
+                    <b>${esc(s.name)}</b>
+                    <span class="pill pill-info" style="margin-left:6px">${esc(s.transport)}</span>
+                    <span class="pill ${s.require_confirm ? "pill-ok" : "pill-muted"}" style="margin-left:4px">${s.require_confirm ? "🛡 需确认" : "自动放行"}</span>
+                  </div>
+                  <div style="display:flex;gap:5px;flex-wrap:wrap">
+                    <button class="btn btn-accent" style="padding:2px 8px;font-size:11px" onclick="discoverMcpTools('${esc(s.id)}', this)">🔍 探测工具</button>
+                    <button class="btn" style="padding:2px 8px;font-size:11px" onclick="toggleMcpConfirm('${esc(s.id)}', ${!s.require_confirm})">${s.require_confirm ? "取消确认" : "开启确认"}</button>
+                    <button class="btn" style="padding:2px 8px;font-size:11px" onclick="toggleMcpServer('${esc(s.id)}', ${!s.enabled})">${s.enabled ? "✅ 启用中" : "○ 已停用"}</button>
+                    <button class="btn" style="padding:2px 8px;font-size:11px;color:var(--red)" onclick="deleteMcpServer('${esc(s.id)}')">删除</button>
+                  </div>
+                </div>
+                <div style="font-size:11.5px;color:var(--text-secondary);font-family:var(--mono);word-break:break-all">${esc(ep)}</div>
+                ${toolsPreview}
+              </div>`;
+            })
+            .join("")
+        : `<div style="color:var(--text-muted);text-align:center;padding:16px">暂未挂载外部 MCP 服务器。你可以在下方直接粘贴标准 <code>mcpServers</code> JSON 或手动添加。</div>`;
+
+      document.getElementById("infoModalBody").innerHTML = `
+        <p style="color:var(--text-secondary);margin-top:0;font-size:12.5px;line-height:1.55">
+          所有已启用的 MCP 工具会自动以 <code>mcp__服务器__工具名</code> 挂载到模型工具箱中，默认受 NuwaWork 的 NOCA 二次确认弹窗与 SQLite 审计日志托管。
+        </p>
+        ${listHtml}
+        <details open style="margin-top:10px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--bg-elevated)">
+          <summary style="cursor:pointer;font-weight:600;color:var(--accent)">＋ 粘贴标准 mcpServers JSON 一键导入（兼容 Claude / Cursor / OpenWork）</summary>
+          <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px">
+            <textarea id="mcpImportJson" rows="5" placeholder='{"mcpServers": {"fetch": {"command": "uvx", "args": ["mcp-server-fetch"]}}}' style="background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:8px 10px;border-radius:7px;font-size:12px;font-family:var(--mono)"></textarea>
+            <button class="btn btn-accent" style="align-self:flex-start" onclick="importMcpJson()">解析并导入 MCP</button>
+          </div>
+        </details>
+        <details style="margin-top:10px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--bg-elevated)">
+          <summary style="cursor:pointer;font-weight:600;color:var(--text-primary)">＋ 手动表单添加单个 MCP 服务器</summary>
+          <div style="margin-top:8px;display:flex;flex-direction:column;gap:7px">
+            <div style="display:flex;gap:7px">
+              <input id="mcpName" placeholder="名称（如 github / notion）" style="flex:1;background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:6px 9px;border-radius:7px;font-size:12px" />
+              <select id="mcpTransport" onchange="document.getElementById('mcpStdioRow').style.display=this.value==='stdio'?'flex':'none';document.getElementById('mcpHttpRow').style.display=this.value==='http'?'flex':'none'" style="background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:6px 8px;border-radius:7px;font-size:12px">
+                <option value="stdio">stdio（本地进程）</option>
+                <option value="http">http（远程 Streamable HTTP）</option>
+              </select>
+            </div>
+            <div id="mcpStdioRow" style="display:flex;gap:7px">
+              <input id="mcpCmd" placeholder="命令，如 npx / uvx / python" style="width:140px;background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:6px 9px;border-radius:7px;font-size:12px" />
+              <input id="mcpArgs" placeholder="参数，空格分隔，如 -y @modelcontextprotocol/server-memory" style="flex:1;background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:6px 9px;border-radius:7px;font-size:12px" />
+            </div>
+            <div id="mcpHttpRow" style="display:none;flex-direction:column;gap:7px">
+              <input id="mcpUrl" placeholder="MCP URL，如 https://example.com/mcp" style="background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:6px 9px;border-radius:7px;font-size:12px" />
+              <input id="mcpHeaders" placeholder='可选 Headers JSON，如 {"Authorization": "Bearer ..."}' style="background:var(--bg-surface);border:1px solid var(--border);color:var(--text-primary);padding:6px 9px;border-radius:7px;font-size:12px;font-family:var(--mono)" />
+            </div>
+            <button class="btn btn-green" style="align-self:flex-start" onclick="saveMcpForm()">保存 MCP 服务器</button>
+          </div>
+        </details>`;
+    }
+
+    async function discoverMcpTools(sid, btnEl) {
+      if (btnEl) btnEl.disabled = true;
+      showToast(`⏳ 正在连接 ${sid} 探测工具清单…`);
+      try {
+        const res = await apiPost("/api/mcp", { action: "discover", server_id: sid });
+        renderMcpModalBody(res.servers || []);
+        showToast(`✅ ${sid} 连接成功！发现 ${res.tool_count} 个工具（${res.latency_ms} ms）`, 4200);
+      } catch (e) {
+        if (btnEl) btnEl.disabled = false;
+        showToast(`❌ 探测失败：${e.message}`, 4500);
+      }
+    }
+
+    async function importMcpJson() {
+      const raw = document.getElementById("mcpImportJson").value.trim();
+      if (!raw) return showToast("请粘贴 JSON 配置");
+      try {
+        const res = await apiPost("/api/mcp", { action: "import_json", raw_json: raw, require_confirm: true });
+        renderMcpModalBody(res.servers || []);
+        showToast(`✅ 已导入 ${res.imported_count} 个 MCP 服务器`);
+      } catch (e) { showToast("导入失败: " + e.message, 4500); }
+    }
+
+    async function saveMcpForm() {
+      const name = document.getElementById("mcpName").value.trim();
+      const transport = document.getElementById("mcpTransport").value;
+      if (!name) return showToast("请填写名称");
+      try {
+        const res = await apiPost("/api/mcp", {
+          action: "upsert",
+          server_id: name,
+          name,
+          transport,
+          command: document.getElementById("mcpCmd").value.trim(),
+          args: document.getElementById("mcpArgs").value.trim(),
+          url: document.getElementById("mcpUrl").value.trim(),
+          headers: document.getElementById("mcpHeaders").value.trim(),
+          require_confirm: true,
+        });
+        renderMcpModalBody(res.servers || []);
+        showToast(`✅ 已保存 MCP 服务器：${name}`);
+      } catch (e) { showToast("保存失败: " + e.message, 4500); }
+    }
+
+    async function toggleMcpServer(sid, enabled) {
+      try {
+        const res = await apiPost("/api/mcp", { action: "toggle", server_id: sid, enabled });
+        renderMcpModalBody(res.servers || []);
+      } catch (e) { showToast("操作失败: " + e.message); }
+    }
+
+    async function toggleMcpConfirm(sid, requireConfirm) {
+      try {
+        const res = await apiPost("/api/mcp", { action: "set_confirm", server_id: sid, require_confirm: requireConfirm });
+        renderMcpModalBody(res.servers || []);
+      } catch (e) { showToast("操作失败: " + e.message); }
+    }
+
+    async function deleteMcpServer(sid) {
+      try {
+        const res = await apiPost("/api/mcp", { action: "delete", server_id: sid });
+        renderMcpModalBody(res.servers || []);
+        showToast(`已移除 MCP：${sid}`);
+      } catch (e) { showToast("删除失败: " + e.message); }
     }
 
     async function toggleSkill(name, enabled) {
@@ -2194,36 +2473,40 @@
 
     // Sidebar Feature Modals
     function openCapabilitiesModal() {
-      document.getElementById("infoModalTitle").textContent = "NuwaWork 模型自主原子工具集（25 项受控能力）";
+      document.getElementById("infoModalTitle").textContent = "NuwaWork 模型自主原子工具集（28 项受控能力 + 动态 MCP）";
       document.getElementById("infoModalBody").innerHTML = `
         <p style="color:var(--text-secondary);margin-top:0;line-height:1.6">
-          融合 NVIDIA NOCA 证据门禁 + Deep Agents 渐进技能 + DeerFlow 三层记忆/长期记忆/并发只读子代理 + OfficeCLI 元素级 Office 套件，模型自主组合以下 25 个受控原子能力：
+          融合 NVIDIA NOCA 精确审批/进程托管/证据门禁 + Deep Agents 渐进技能 + DeerFlow 三层记忆/长期记忆/并发子代理 + OfficeCLI + OpenWork MCP 总线：
         </p>
         <div class="pre-json"> 1. update_plan           — 模型实时维护与更新可见执行计划步骤
  2. skill_load            — 按需加载 SKILL.md 专家 SOP（渐进式披露）
- 3. memory_save           — 写入跨任务长期记忆（自动拒绝密钥）
- 4. workspace_find        — 跨盘符/目录广度优先快速定位文件与目录（1步到位）
- 5. workspace_list        — 列出工作空间或本机任意目录文件（支持绝对路径）
- 6. web_search            — 实时联网搜索（支持百炼 CLI/MCP 与内置免 Key 实时检索）
- 7. web_fetch             — 抓取公开网页正文与超链接（内置 SSRF 内网防护）
- 8. subagent_inspect      — 【只读并发子代理】并发阅读多文档/网页并提炼精炼摘要
- 9. document_read         — 读取 .docx/.pdf/.md/.txt/.csv/.cfg/.vcfg/.ini/.json/.yaml/.py 等
-10. obs_read              — 按 obs_id 回看被上下文压缩掩码的历史工具观测原文
-11. docx_inspect_styles   — 提取任意 Word 文档的边距/配色/样式/表格蓝图
-12. docx_inspect_elements — 【OfficeCLI】按 paragraph[i] / table[t].cell[r,c] 寻址元素
-13. docx_patch_elements   — 【保留原排版】精准局部改字/改表/插入段落（100%保留原样式）
-14. docx_apply_template   — 按模板 OOXML 蓝图重排目标文档到安全暂存区
-15. docx_create           — 从零创作排版清晰的全新 .docx 报告/方案
-16. xlsx_write_sheet      — 创建或局部更新带表头样式、列宽和公式的 .xlsx 工作簿
-17. pptx_read             — 读取 .pptx 演示文稿每页标题、正文、表格与备注
-18. pptx_create           — 创建 16:9 宽屏精美排版 .pptx（封面/要点/表格/备注）
-19. stage_text_file       — 写出 .md/.txt/.cfg/.ini/.json/.yaml/.csv/.html/.py/.ps1 等产物
-20. table_inspect         — 脏 Excel 自动找表头、保前导零、注册 DuckDB 表
-21. table_query           — 加固 DuckDB + sqlglot 只读 SELECT AST 白名单分析
-22. rules_extract         — 提取业务口径规则表与权威版本清单
-23. ask_user              — 遇版本/口径歧义暂停请求人工裁决
-24. local_write_file      — 【NOCA Diff 审批 + 自动备份可回滚】写入本机指定路径
-25. local_move_or_delete  — 【NOCA 高危审批 + 自动备份可回滚】移动/复制/删除本机文件</div>`;
+ 3. skill_install_from_url— 【NOCA 审批】从 GitHub 或公开 URL 拉取预览并安装技能
+ 4. memory_save           — 写入跨任务长期记忆（自动拒绝密钥）
+ 5. workspace_find        — 跨盘符/目录广度优先快速定位文件与目录（1步到位）
+ 6. workspace_list        — 列出工作空间或本机任意目录文件（支持绝对路径）
+ 7. web_search            — 实时联网搜索（支持百炼 CLI/MCP 与内置免 Key 实时检索）
+ 8. web_fetch             — 抓取公开网页正文与超链接（内置 SSRF 内网防护）
+ 9. subagent_inspect      — 【只读并发子代理】并发阅读多文档/网页并提炼精炼摘要
+10. document_read         — 读取 .docx/.pdf/.md/.txt/.csv/.cfg/.vcfg/.ini/.json/.yaml/.py 等
+11. obs_read              — 按 obs_id 回看被上下文压缩掩码的历史工具观测原文
+12. docx_inspect_styles   — 提取任意 Word 文档的边距/配色/样式/表格蓝图
+13. docx_inspect_elements — 【OfficeCLI】按 paragraph[i] / table[t].cell[r,c] 寻址元素
+14. docx_patch_elements   — 【保留原排版】精准局部改字/改表/插入段落（100%保留原样式）
+15. docx_apply_template   — 按模板 OOXML 蓝图重排目标文档到安全暂存区
+16. docx_create           — 从零创作排版清晰的全新 .docx 报告/方案
+17. xlsx_write_sheet      — 创建或局部更新带表头样式、列宽和公式的 .xlsx 工作簿
+18. pptx_read             — 读取 .pptx 演示文稿每页标题、正文、表格与备注
+19. pptx_create           — 创建 16:9 宽屏精美排版 .pptx（封面/要点/表格/备注）
+20. stage_text_file       — 写出 .md/.txt/.cfg/.ini/.json/.yaml/.csv/.html/.py/.ps1 等产物
+21. table_inspect         — 脏 Excel 自动找表头、保前导零、注册 DuckDB 表
+22. table_query           — 加固 DuckDB + sqlglot 只读 SELECT AST 白名单分析
+23. rules_extract         — 提取业务口径规则表与权威版本清单
+24. ask_user              — 遇版本/口径歧义暂停请求人工裁决（支持流式续跑）
+25. local_write_file      — 【NOCA Diff 审批 + 自动备份可回滚】写入本机指定路径
+26. local_move_or_delete  — 【NOCA 高危审批 + 自动备份可回滚】移动/复制/删除本机文件
+27. local_shell_exec      — 【NOCA 命令审批 + 超时进程树回收】执行本机 PowerShell 命令
+28. local_python_exec     — 【NOCA 源码审批 + 超时进程树回收】执行本机 Python 脚本
+ +  mcp__<server>__<tool> — 动态挂载任意外部 stdio / HTTP MCP 工具（默认需确认）</div>`;
       document.getElementById("infoModal").classList.add("open");
     }
 

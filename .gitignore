@@ -24,5 +24,6 @@ traces/
 .env.*
 !.env.example
 model_profiles.json
+mcp_servers.json
 *.key
 *.pem
