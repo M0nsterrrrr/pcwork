@@ -20,9 +20,12 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import sys
 import zipfile
 from ctypes import wintypes
+
+from pydantic import ValidationError
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -117,7 +120,11 @@ def readback_verify_directory(target_dir: Path, expected_manifest_digest: str) -
             "actual": actual_manifest_digest,
         }
 
-    manifest = DeliveryManifest.model_validate(json.loads(manifest_path.read_text(encoding="utf-8")))
+    try:
+        manifest = DeliveryManifest.model_validate(json.loads(manifest_path.read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError, ValidationError) as exc:
+        return False, {"reason": "MANIFEST_INVALID", "error": str(exc)}
+
     expected_names = {entry.name for entry in manifest.files} | {MANIFEST_FILENAME}
     present = {p.name for p in target_dir.iterdir() if p.is_file()}
     if present != expected_names:
@@ -130,13 +137,24 @@ def readback_verify_directory(target_dir: Path, expected_manifest_digest: str) -
 
     zip_path = target_dir / ARCHIVE_FILENAME
     if zip_path.exists():
-        with zipfile.ZipFile(zip_path, mode="r") as zf:
-            if zf.testzip() is not None:
-                return False, {"reason": "ZIP_CRC_ERROR"}
-            for member in manifest.archive_members:
-                actual_member_digest = hashlib.sha256(zf.read(member.name)).hexdigest()
-                if actual_member_digest != member.digest:
-                    return False, {"reason": "ZIP_MEMBER_DIGEST_MISMATCH", "member": member.name}
+        try:
+            with zipfile.ZipFile(zip_path, mode="r") as zf:
+                if zf.testzip() is not None:
+                    return False, {"reason": "ZIP_CRC_ERROR"}
+                actual_members = {i.filename for i in zf.infolist() if not i.is_dir()}
+                expected_members = {m.name for m in manifest.archive_members}
+                if actual_members != expected_members:
+                    return False, {
+                        "reason": "ZIP_MEMBERS_MISMATCH",
+                        "actual": sorted(actual_members),
+                        "expected": sorted(expected_members),
+                    }
+                for member in manifest.archive_members:
+                    actual_member_digest = hashlib.sha256(zf.read(member.name)).hexdigest()
+                    if actual_member_digest != member.digest:
+                        return False, {"reason": "ZIP_MEMBER_DIGEST_MISMATCH", "member": member.name}
+        except (OSError, zipfile.BadZipFile, KeyError) as exc:
+            return False, {"reason": "ZIP_READBACK_ERROR", "error": str(exc)}
 
     return True, {"manifest_digest": actual_manifest_digest, "file_count": len(present)}
 
@@ -192,8 +210,13 @@ class SafePublisher:
                 f"Source directory changed before publish: {recheck}",
             )
 
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(task_id or "")):
+            raise PublishError(ErrorCode.ACCESS_DENIED, f"Unsafe task_id for publish: {task_id!r}")
+
         output_root.mkdir(parents=True, exist_ok=True)
-        target_dir = output_root / f"{task_id}-r{revision}"
+        target_dir = (output_root / f"{task_id}-r{revision}").resolve()
+        if target_dir.parent != output_root.resolve():
+            raise PublishError(ErrorCode.ACCESS_DENIED, f"Publish target escapes output_root: {target_dir}")
         expected_manifest_digest = _sha256_file(stage_dir / MANIFEST_FILENAME)
         effect_key = f"{task_id}/r{revision}/publish"
         payload_digest = expected_manifest_digest

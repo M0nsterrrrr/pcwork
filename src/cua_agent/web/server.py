@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import string
 import subprocess
@@ -46,29 +47,40 @@ from cua_agent.tools.query import ControlledQueryEngine
 
 
 _STATIC_DIR = Path(__file__).parent / "static"
+_TASK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _validate_task_id(task_id: str) -> str:
+    tid = str(task_id or "").strip()
+    if not _TASK_ID_RE.match(tid):
+        raise ValueError(f"非法 task_id（仅允许 1-64 位字母、数字、下划线或连字符）：{task_id!r}")
+    return tid
 
 
 def _pick_folder_windows(initial_dir: str | None = None, title: str = "选择本地文件夹") -> str | None:
     """Open a native Windows folder picker dialog via PowerShell System.Windows.Forms."""
     if sys.platform != "win32":
         return None
-    init_escaped = (initial_dir or "").replace("'", "''")
-    title_escaped = title.replace("'", "''")
     ps_script = (
         "Add-Type -AssemblyName System.Windows.Forms; "
         "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
-        f"$d.Description = '{title_escaped}'; "
+        "$d.Description = $env:CUA_PICKER_TITLE; "
         "$d.UseDescriptionForTitle = $true; "
-        + (f"if (Test-Path '{init_escaped}') {{ $d.SelectedPath = '{init_escaped}' }}; " if init_escaped else "")
-        + "$res = $d.ShowDialog(); "
+        "if ($env:CUA_PICKER_INIT -and (Test-Path -LiteralPath $env:CUA_PICKER_INIT)) { "
+        "$d.SelectedPath = $env:CUA_PICKER_INIT }; "
+        "$res = $d.ShowDialog(); "
         "if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }"
     )
+    proc_env = dict(os.environ)
+    proc_env["CUA_PICKER_TITLE"] = str(title or "选择本地文件夹")
+    proc_env["CUA_PICKER_INIT"] = str(initial_dir or "")
     try:
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
             capture_output=True,
             text=True,
             timeout=120,
+            env=proc_env,
         )
         chosen = (proc.stdout or "").strip()
         return chosen if chosen else None
@@ -340,25 +352,28 @@ class TaskEventBus:
             return c
 
     def _trace_file(self, task_id: str) -> Path:
-        return self.trace_dir / f"{task_id}.jsonl"
+        safe_tid = _validate_task_id(task_id)
+        return self.trace_dir / f"{safe_tid}.jsonl"
+
+    def _ensure_loaded_locked(self, task_id: str) -> list[dict[str, Any]]:
+        """Must be called with `self._lock` held."""
+        if task_id in self._events:
+            return self._events[task_id]
+        tf = self._trace_file(task_id)
+        loaded: list[dict[str, Any]] = []
+        if tf.exists():
+            for line in tf.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    try:
+                        loaded.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        continue
+        self._events[task_id] = loaded
+        return loaded
 
     def load_events(self, task_id: str) -> list[dict[str, Any]]:
         with self._lock:
-            if task_id in self._events:
-                return list(self._events[task_id])
-        tf = self._trace_file(task_id)
-        if not tf.exists():
-            return []
-        loaded: list[dict[str, Any]] = []
-        for line in tf.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                try:
-                    loaded.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-        with self._lock:
-            self._events.setdefault(task_id, loaded)
-            return list(self._events[task_id])
+            return list(self._ensure_loaded_locked(task_id))
 
     def mark_running(self, task_id: str, running: bool) -> None:
         cond = self._cond_for(task_id)
@@ -376,7 +391,7 @@ class TaskEventBus:
     def publish(self, task_id: str, event_type: str, data: dict[str, Any]) -> None:
         cond = self._cond_for(task_id)
         with cond:
-            buf = self._events.setdefault(task_id, [])
+            buf = self._ensure_loaded_locked(task_id)
             seq = len(buf)
             ev = {"seq": seq, "type": event_type, "data": data}
             buf.append(ev)
@@ -386,17 +401,18 @@ class TaskEventBus:
                     f.write(json.dumps(ev, ensure_ascii=False) + "\n")
             cond.notify_all()
 
-    def wait_next(self, task_id: str, after_seq: int, timeout: float = 15.0) -> tuple[list[dict[str, Any]], bool]:
+    def wait_next(self, task_id: str, after_idx: int, timeout: float = 15.0) -> tuple[list[dict[str, Any]], bool]:
         cond = self._cond_for(task_id)
+        start_idx = max(0, int(after_idx))
         with cond:
-            buf = self._events.get(task_id, [])
-            if after_seq < len(buf):
-                return list(buf[after_seq:]), task_id in self._active_runs
+            buf = self._ensure_loaded_locked(task_id)
+            if start_idx < len(buf):
+                return list(buf[start_idx:]), task_id in self._active_runs
             if task_id not in self._active_runs:
                 return [], False
             cond.wait(timeout=timeout)
-            buf = self._events.get(task_id, [])
-            return list(buf[after_seq:]), task_id in self._active_runs
+            buf = self._ensure_loaded_locked(task_id)
+            return list(buf[start_idx:]), task_id in self._active_runs
 
 
 class WorkbenchState:
@@ -418,8 +434,21 @@ class WorkbenchState:
         self.memory = UserMemoryStore(work_dir=self.work_dir)
         self.mcp = MCPRegistry(work_dir=self.work_dir)
         self._confirm_lock = threading.Lock()
-        self._confirm_gates: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
+        self._confirm_gates: dict[str, tuple[str, threading.Event, dict[str, Any]]] = {}
         self._turbo_tasks: set[str] = set()
+        self._task_run_lock = threading.Lock()
+        self._in_flight_tasks: set[str] = set()
+
+    def try_begin_task_run(self, task_id: str) -> bool:
+        with self._task_run_lock:
+            if task_id in self._in_flight_tasks:
+                return False
+            self._in_flight_tasks.add(task_id)
+            return True
+
+    def end_task_run(self, task_id: str) -> None:
+        with self._task_run_lock:
+            self._in_flight_tasks.discard(task_id)
 
     def enable_task_turbo(self, task_id: str) -> None:
         with self._confirm_lock:
@@ -433,9 +462,9 @@ class WorkbenchState:
         """Pause background worker thread until user approves or denies a sensitive action in UI."""
         cid = str(req["confirm_id"])
         ev = threading.Event()
-        holder: dict[str, Any] = {"approved": False}
+        holder: dict[str, Any] = {"approved": False, "cancelled": False}
         with self._confirm_lock:
-            self._confirm_gates[cid] = (ev, holder)
+            self._confirm_gates[cid] = (task_id, ev, holder)
         self.events.publish(task_id, "CONFIRM_ACTION_REQUIRED", req)
         signaled = ev.wait(timeout=timeout)
         with self._confirm_lock:
@@ -448,20 +477,35 @@ class WorkbenchState:
                 "confirm_id": cid,
                 "approved": approved,
                 "timed_out": not signaled,
+                "cancelled": bool(holder.get("cancelled")),
                 "turbo_enabled": self.is_task_turbo(task_id),
             },
         )
         return approved
 
-    def resolve_user_confirmation(self, confirm_id: str, approved: bool) -> bool:
+    def resolve_user_confirmation(self, confirm_id: str, approved: bool, *, task_id: str | None = None) -> bool:
         with self._confirm_lock:
             item = self._confirm_gates.get(confirm_id)
             if item is None:
                 return False
-            ev, holder = item
+            gate_tid, ev, holder = item
+            if task_id is not None and gate_tid != task_id:
+                return False
             holder["approved"] = approved
             ev.set()
             return True
+
+    def cancel_pending_confirmations(self, task_id: str) -> int:
+        """Immediately wake & deny any confirmation gates belonging to `task_id`."""
+        woken = 0
+        with self._confirm_lock:
+            for cid, (gate_tid, ev, holder) in list(self._confirm_gates.items()):
+                if gate_tid == task_id:
+                    holder["approved"] = False
+                    holder["cancelled"] = True
+                    ev.set()
+                    woken += 1
+        return woken
 
     def get_runtime(self, *, use_llm: bool, enable_cache: bool) -> AgentRuntime:
         model = None
@@ -548,7 +592,19 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(data)
 
+        def _check_host_header(self) -> bool:
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
+            if not host_hdr:
+                return True
+            hostname = host_hdr.split(":")[0]
+            if hostname not in ("127.0.0.1", "localhost", "[::1]"):
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": f"Disallowed Host header: {host_hdr}"})
+                return False
+            return True
+
         def _check_session_token(self) -> bool:
+            if not self._check_host_header():
+                return False
             token = self.headers.get("X-CUA-Session-Token", "")
             origin = self.headers.get("Origin", "")
             if origin and not (
@@ -596,6 +652,8 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
             return allowed
 
         def do_GET(self) -> None:
+            if not self._check_host_header():
+                return
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
@@ -660,6 +718,9 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                 if path == "/api/eval-report":
                     rep_path = state.project_root / "outputs" / "eval_real_llm_qwen4max.json"
                     if not rep_path.exists():
+                        alt_path = state.project_root / "outputs" / "eval_report.json"
+                        rep_path = alt_path if alt_path.exists() else rep_path
+                    if not rep_path.exists():
                         self._send_json(HTTPStatus.OK, {"exists": False})
                         return
                     self._send_json(
@@ -679,8 +740,8 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
 
                 # GET /api/tasks/{task_id}/stream?after=0 (Server-Sent Events live stream!)
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "stream":
-                    task_id = parts[2]
-                    after = int(qs.get("after", ["0"])[0] or "0")
+                    task_id = _validate_task_id(parts[2])
+                    after = max(0, int(qs.get("after", ["0"])[0] or "0"))
                     self.send_response(HTTPStatus.OK)
                     self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                     self.send_header("Cache-Control", "no-cache")
@@ -691,10 +752,10 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                         batch, still_running = state.events.wait_next(task_id, cursor, timeout=12.0)
                         try:
                             if batch:
-                                for ev in batch:
+                                for offset, ev in enumerate(batch):
                                     payload = json.dumps(ev, ensure_ascii=False)
-                                    self.wfile.write(f"id: {ev['seq']}\ndata: {payload}\n\n".encode("utf-8"))
-                                    cursor = ev["seq"] + 1
+                                    self.wfile.write(f"id: {cursor + offset}\ndata: {payload}\n\n".encode("utf-8"))
+                                cursor += len(batch)
                                 self.wfile.flush()
                             elif still_running:
                                 self.wfile.write(b": heartbeat\n\n")
@@ -709,20 +770,22 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
 
                 # GET /api/tasks/{task_id}/trace (persisted thinking & tool-call timeline)
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "trace":
-                    task_id = parts[2]
+                    task_id = _validate_task_id(parts[2])
+                    evs = state.events.load_events(task_id)
                     self._send_json(
                         HTTPStatus.OK,
                         {
                             "task_id": task_id,
                             "is_running": state.events.is_running(task_id),
-                            "events": state.events.load_events(task_id),
+                            "events": evs,
+                            "next_cursor": len(evs),
                         },
                     )
                     return
 
                 # GET /api/tasks/{task_id}
                 if len(parts) == 3 and parts[0] == "api" and parts[1] == "tasks":
-                    task_id = parts[2]
+                    task_id = _validate_task_id(parts[2])
                     history = state._base_runtime.repo.get_task_history(task_id)
                     for r in history["revisions"]:
                         m = state.get_run_metrics(task_id, r["revision"])
@@ -742,7 +805,7 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                     and parts[3] == "revisions"
                     and parts[5] == "artifacts"
                 ):
-                    task_id = parts[2]
+                    task_id = _validate_task_id(parts[2])
                     rev = int(parts[4])
                     rel_dir = self._resolve_verified_release_dir(task_id, rev)
                     if rel_dir is None:
@@ -759,7 +822,7 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                     and parts[3] == "revisions"
                     and parts[5] == "download"
                 ):
-                    task_id = parts[2]
+                    task_id = _validate_task_id(parts[2])
                     rev = int(parts[4])
                     filename = parts[6]
                     rel_dir = self._resolve_verified_release_dir(task_id, rev)
@@ -798,6 +861,10 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
             except KeyError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except FileNotFoundError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except PermissionError as exc:
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
             except Exception as exc:
@@ -920,7 +987,7 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                         if isinstance(raw_args, str):
                             import shlex
 
-                            raw_args = shlex.split(raw_args) if raw_args.strip() else []
+                            raw_args = shlex.split(raw_args, posix=(sys.platform != "win32")) if raw_args.strip() else []
                         raw_headers = body.get("headers") or {}
                         if isinstance(raw_headers, str) and raw_headers.strip():
                             raw_headers = json.loads(raw_headers)
@@ -994,13 +1061,13 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
 
                 # POST /api/tasks/{task_id}/confirm-action (approve/deny sensitive local action, or switch task to Turbo)
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "confirm-action":
-                    task_id = parts[2]
+                    task_id = _validate_task_id(parts[2])
                     cid = str(body["confirm_id"])
                     approved = bool(body.get("approved", False))
                     enable_turbo = bool(body.get("enable_turbo", False))
                     if approved and enable_turbo:
                         state.enable_task_turbo(task_id)
-                    found = state.resolve_user_confirmation(cid, approved)
+                    found = state.resolve_user_confirmation(cid, approved, task_id=task_id)
                     if not found:
                         self._send_json(HTTPStatus.NOT_FOUND, {"error": "确认请求已过期或不存在。"})
                         return
@@ -1029,7 +1096,7 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                     user_text = str(body["text"]).strip()
                     use_llm = bool(body.get("use_llm", False))
                     enable_cache = bool(body.get("enable_cache", True))
-                    task_id = str(body.get("task_id") or f"T{uuid.uuid4().hex[:4].upper()}")
+                    task_id = _validate_task_id(str(body.get("task_id") or f"T{uuid.uuid4().hex[:4].upper()}"))
                     strict_output_check = bool(body.get("strict_output_check", False))
 
                     if not source_dir.exists() or not source_dir.is_dir():
@@ -1067,6 +1134,9 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                     pinned_files = [str(f) for f in (body.get("pinned_files") or []) if str(f).strip()]
 
                     if stream_mode:
+                        if not state.try_begin_task_run(task_id):
+                            self._send_json(HTTPStatus.CONFLICT, {"error": f"任务 {task_id} 正在执行中，请勿重复提交。"})
+                            return
                         state.events.mark_running(task_id, True)
                         state.events.publish(
                             task_id,
@@ -1081,53 +1151,66 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                         )
 
                         def _bg_run() -> None:
+                            emitted_error = False
+
+                            def _emit(et: str, d: dict[str, Any]) -> None:
+                                nonlocal emitted_error
+                                if et == "TASK_ERROR":
+                                    emitted_error = True
+                                state.events.publish(task_id, et, d)
+
                             try:
-                                with state.runtime_lock:
-                                    if execution_mode == "autonomous" and use_llm:
-                                        cfg = state.model_profiles.get_active_config()
-                                        model = OpenAICompatibleAdapter(cfg)
-                                        agent = AutonomousWorkspaceAgent(
-                                            work_dir=state.work_dir,
-                                            model=model,
-                                            access_mode=access_mode,
-                                            confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
-                                            turbo_check=lambda tid=task_id: state.is_task_turbo(tid),
-                                            skill_registry=state.skills,
-                                            memory_store=state.memory,
-                                            mcp_registry=state.mcp,
-                                            project_root=state.project_root,
-                                        )
-                                        res_dict = agent.run_task(
-                                            task_id=task_id,
-                                            source_dir=source_dir,
-                                            output_root=output_root,
-                                            user_text=user_text,
-                                            emit=lambda et, d: state.events.publish(task_id, et, d),
-                                            is_revision=False,
-                                            pinned_skills=pinned_skills,
-                                            pinned_files=pinned_files,
-                                        )
-                                        state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
+                                if execution_mode == "autonomous" and use_llm:
+                                    cfg = state.model_profiles.get_active_config()
+                                    model = OpenAICompatibleAdapter(cfg)
+                                    agent = AutonomousWorkspaceAgent(
+                                        work_dir=state.work_dir,
+                                        model=model,
+                                        access_mode=access_mode,
+                                        confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
+                                        turbo_check=lambda tid=task_id: state.is_task_turbo(tid),
+                                        skill_registry=state.skills,
+                                        memory_store=state.memory,
+                                        mcp_registry=state.mcp,
+                                        project_root=state.project_root,
+                                    )
+                                    res_dict = agent.run_task(
+                                        task_id=task_id,
+                                        source_dir=source_dir,
+                                        output_root=output_root,
+                                        user_text=user_text,
+                                        emit=_emit,
+                                        is_revision=False,
+                                        pinned_skills=pinned_skills,
+                                        pinned_files=pinned_files,
+                                    )
+                                    state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
+                                else:
+                                    _emit(
+                                        "STATUS",
+                                        {"phase": "PIPELINE", "message": "正在以结构化 DAG + 血缘缓存模式执行任务…"},
+                                    )
+                                    rt = state.get_runtime(use_llm=use_llm, enable_cache=enable_cache)
+                                    res = rt.create_and_run(
+                                        task_id=task_id,
+                                        source_dir=source_dir,
+                                        output_root=output_root,
+                                        user_text=user_text,
+                                    )
+                                    res_dict = res.to_dict()
+                                    state.record_run_metrics(task_id, res.revision, res_dict)
+                                    if res.state.value == "WAITING_INPUT" and res.pending_question:
+                                        _emit("ASK_USER", {"question": res.pending_question})
+                                    elif res.state.value in ("SUCCEEDED", "PARTIAL"):
+                                        _emit("VERIFIED_PUBLISHED", res_dict)
                                     else:
-                                        state.events.publish(
-                                            task_id,
-                                            "STATUS",
-                                            {"phase": "PIPELINE", "message": "正在以结构化 DAG + 血缘缓存模式执行任务…"},
-                                        )
-                                        rt = state.get_runtime(use_llm=use_llm, enable_cache=enable_cache)
-                                        res = rt.create_and_run(
-                                            task_id=task_id,
-                                            source_dir=source_dir,
-                                            output_root=output_root,
-                                            user_text=user_text,
-                                        )
-                                        res_dict = res.to_dict()
-                                        state.record_run_metrics(task_id, res.revision, res_dict)
-                                        state.events.publish(task_id, "VERIFIED_PUBLISHED", res_dict)
+                                        _emit("TASK_ERROR", {"error": res.error or f"任务结束状态：{res.state.value}"})
                             except Exception as exc:
-                                state.events.publish(task_id, "TASK_ERROR", {"error": str(exc)})
+                                if not emitted_error:
+                                    state.events.publish(task_id, "TASK_ERROR", {"error": str(exc)})
                             finally:
                                 state.events.mark_running(task_id, False)
+                                state.end_task_run(task_id)
 
                         threading.Thread(target=_bg_run, daemon=True).start()
                         self._send_json(
@@ -1140,7 +1223,10 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                         )
                         return
 
-                    with state.runtime_lock:
+                    if not state.try_begin_task_run(task_id):
+                        self._send_json(HTTPStatus.CONFLICT, {"error": f"任务 {task_id} 正在执行中。"})
+                        return
+                    try:
                         rt = state.get_runtime(use_llm=use_llm, enable_cache=enable_cache)
                         res = rt.create_and_run(
                             task_id=task_id,
@@ -1152,12 +1238,14 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                         res_dict["resolved_output_root"] = str(output_root)
                         res_dict["auto_isolated_output"] = auto_adjusted_output
                         state.record_run_metrics(task_id, res.revision, res_dict)
+                    finally:
+                        state.end_task_run(task_id)
                     self._send_json(HTTPStatus.OK, res_dict)
                     return
 
                 # POST /api/tasks/{task_id}/revise
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "revise":
-                    task_id = parts[2]
+                    task_id = _validate_task_id(parts[2])
                     new_text = str(body["text"]).strip()
                     use_llm = bool(body.get("use_llm", False))
                     enable_cache = bool(body.get("enable_cache", True))
@@ -1170,6 +1258,9 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
 
                     if stream_mode:
                         task_meta = state._base_runtime.repo.get_task(task_id)
+                        if not state.try_begin_task_run(task_id):
+                            self._send_json(HTTPStatus.CONFLICT, {"error": f"任务 {task_id} 正在执行中，请等待当前轮次完成或先取消。"})
+                            return
                         next_rev = int(task_meta["active_revision"]) + 1
                         after_cursor = len(state.events.load_events(task_id))
                         state.events.mark_running(task_id, True)
@@ -1186,54 +1277,67 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                         )
 
                         def _bg_revise() -> None:
+                            emitted_error = False
+
+                            def _emit(et: str, d: dict[str, Any]) -> None:
+                                nonlocal emitted_error
+                                if et == "TASK_ERROR":
+                                    emitted_error = True
+                                state.events.publish(task_id, et, d)
+
                             try:
-                                with state.runtime_lock:
-                                    intent = (task_meta.get("constraints") or {}).get("intent", "")
-                                    if execution_mode == "autonomous" and use_llm and intent != "delivery_review":
-                                        cfg = state.model_profiles.get_active_config()
-                                        model = OpenAICompatibleAdapter(cfg)
-                                        agent = AutonomousWorkspaceAgent(
-                                            work_dir=state.work_dir,
-                                            model=model,
-                                            access_mode=access_mode,
-                                            confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
-                                            turbo_check=lambda tid=task_id: state.is_task_turbo(tid),
-                                            skill_registry=state.skills,
-                                            memory_store=state.memory,
-                                            mcp_registry=state.mcp,
-                                            project_root=state.project_root,
-                                        )
-                                        res_dict = agent.run_task(
-                                            task_id=task_id,
-                                            source_dir=Path(task_meta["source_root"]),
-                                            output_root=Path(task_meta["output_root"]),
-                                            user_text=new_text,
-                                            emit=lambda et, d: state.events.publish(task_id, et, d),
-                                            is_revision=True,
-                                            prior_context=f"上一轮用户指令：{task_meta['user_text']}",
-                                            pinned_skills=pinned_skills or list((task_meta.get("constraints") or {}).get("pinned_skills") or []),
-                                            pinned_files=pinned_files,
-                                        )
-                                        state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
+                                intent = (task_meta.get("constraints") or {}).get("intent", "")
+                                if execution_mode == "autonomous" and use_llm and intent != "delivery_review":
+                                    cfg = state.model_profiles.get_active_config()
+                                    model = OpenAICompatibleAdapter(cfg)
+                                    agent = AutonomousWorkspaceAgent(
+                                        work_dir=state.work_dir,
+                                        model=model,
+                                        access_mode=access_mode,
+                                        confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
+                                        turbo_check=lambda tid=task_id: state.is_task_turbo(tid),
+                                        skill_registry=state.skills,
+                                        memory_store=state.memory,
+                                        mcp_registry=state.mcp,
+                                        project_root=state.project_root,
+                                    )
+                                    res_dict = agent.run_task(
+                                        task_id=task_id,
+                                        source_dir=Path(task_meta["source_root"]),
+                                        output_root=Path(task_meta["output_root"]),
+                                        user_text=new_text,
+                                        emit=_emit,
+                                        is_revision=True,
+                                        prior_context=f"上一轮用户指令：{task_meta['user_text']}",
+                                        pinned_skills=pinned_skills or list((task_meta.get("constraints") or {}).get("pinned_skills") or []),
+                                        pinned_files=pinned_files,
+                                    )
+                                    state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
+                                else:
+                                    _emit(
+                                        "STATUS",
+                                        {"phase": "PIPELINE", "message": "正在执行增量约束补丁与血缘复用…"},
+                                    )
+                                    rt = state.get_runtime(use_llm=use_llm, enable_cache=enable_cache)
+                                    res = rt.revise_and_run(
+                                        task_id=task_id,
+                                        new_instruction=new_text,
+                                        force_refresh_snapshot=refresh,
+                                    )
+                                    res_dict = res.to_dict()
+                                    state.record_run_metrics(task_id, res.revision, res_dict)
+                                    if res.state.value == "WAITING_INPUT" and res.pending_question:
+                                        _emit("ASK_USER", {"question": res.pending_question})
+                                    elif res.state.value in ("SUCCEEDED", "PARTIAL"):
+                                        _emit("VERIFIED_PUBLISHED", res_dict)
                                     else:
-                                        state.events.publish(
-                                            task_id,
-                                            "STATUS",
-                                            {"phase": "PIPELINE", "message": "正在执行增量约束补丁与血缘复用…"},
-                                        )
-                                        rt = state.get_runtime(use_llm=use_llm, enable_cache=enable_cache)
-                                        res = rt.revise_and_run(
-                                            task_id=task_id,
-                                            new_instruction=new_text,
-                                            force_refresh_snapshot=refresh,
-                                        )
-                                        res_dict = res.to_dict()
-                                        state.record_run_metrics(task_id, res.revision, res_dict)
-                                        state.events.publish(task_id, "VERIFIED_PUBLISHED", res_dict)
+                                        _emit("TASK_ERROR", {"error": res.error or f"任务结束状态：{res.state.value}"})
                             except Exception as exc:
-                                state.events.publish(task_id, "TASK_ERROR", {"error": str(exc)})
+                                if not emitted_error:
+                                    state.events.publish(task_id, "TASK_ERROR", {"error": str(exc)})
                             finally:
                                 state.events.mark_running(task_id, False)
+                                state.end_task_run(task_id)
 
                         threading.Thread(target=_bg_revise, daemon=True).start()
                         self._send_json(
@@ -1245,7 +1349,10 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                         )
                         return
 
-                    with state.runtime_lock:
+                    if not state.try_begin_task_run(task_id):
+                        self._send_json(HTTPStatus.CONFLICT, {"error": f"任务 {task_id} 正在执行中。"})
+                        return
+                    try:
                         rt = state.get_runtime(use_llm=use_llm, enable_cache=enable_cache)
                         res = rt.revise_and_run(
                             task_id=task_id,
@@ -1254,12 +1361,14 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                         )
                         res_dict = res.to_dict()
                         state.record_run_metrics(task_id, res.revision, res_dict)
+                    finally:
+                        state.end_task_run(task_id)
                     self._send_json(HTTPStatus.OK, res_dict)
                     return
 
                 # POST /api/tasks/{task_id}/answer
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "answer":
-                    task_id = parts[2]
+                    task_id = _validate_task_id(parts[2])
                     q_id = str(body["question_id"])
                     choice = str(body["choice"]).strip()
                     note = str(body.get("note") or "").strip()
@@ -1272,6 +1381,9 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
 
                     # Autonomous ask_user clarification -> resume streaming AutonomousWorkspaceAgent!
                     if intent == "autonomous_workspace" or "project_id" not in pending_q:
+                        if not state.try_begin_task_run(task_id):
+                            self._send_json(HTTPStatus.CONFLICT, {"error": f"任务 {task_id} 正在执行中。"})
+                            return
                         answer_text = f"【用户已确认裁决】{choice}" + (f"\n补充说明：{note}" if note else "")
                         next_rev = int(task_meta["active_revision"]) + 1
                         after_cursor = len(state.events.load_events(task_id))
@@ -1293,36 +1405,48 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                             f"用户已做出的明确选择：{choice}"
                             + (f"\n用户补充说明：{note}" if note else "")
                         )
+                        saved_pinned_skills = list((task_meta.get("constraints") or {}).get("pinned_skills") or [])
 
                         def _bg_resume_answer() -> None:
+                            emitted_error = False
+
+                            def _emit(et: str, d: dict[str, Any]) -> None:
+                                nonlocal emitted_error
+                                if et == "TASK_ERROR":
+                                    emitted_error = True
+                                state.events.publish(task_id, et, d)
+
                             try:
-                                with state.runtime_lock:
-                                    cfg = state.model_profiles.get_active_config()
-                                    model = OpenAICompatibleAdapter(cfg)
-                                    agent = AutonomousWorkspaceAgent(
-                                        work_dir=state.work_dir,
-                                        model=model,
-                                        access_mode=access_mode,
-                                        confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
-                                        skill_registry=state.skills,
-                                        memory_store=state.memory,
-                                        mcp_registry=state.mcp,
-                                        project_root=state.project_root,
-                                    )
-                                    res_dict = agent.run_task(
-                                        task_id=task_id,
-                                        source_dir=Path(task_meta["source_root"]),
-                                        output_root=Path(task_meta["output_root"]),
-                                        user_text=answer_text,
-                                        emit=lambda et, d: state.events.publish(task_id, et, d),
-                                        is_revision=True,
-                                        prior_context=prior_ctx,
-                                    )
-                                    state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
+                                cfg = state.model_profiles.get_active_config()
+                                model = OpenAICompatibleAdapter(cfg)
+                                agent = AutonomousWorkspaceAgent(
+                                    work_dir=state.work_dir,
+                                    model=model,
+                                    access_mode=access_mode,
+                                    confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
+                                    turbo_check=lambda tid=task_id: state.is_task_turbo(tid),
+                                    skill_registry=state.skills,
+                                    memory_store=state.memory,
+                                    mcp_registry=state.mcp,
+                                    project_root=state.project_root,
+                                )
+                                res_dict = agent.run_task(
+                                    task_id=task_id,
+                                    source_dir=Path(task_meta["source_root"]),
+                                    output_root=Path(task_meta["output_root"]),
+                                    user_text=answer_text,
+                                    emit=_emit,
+                                    is_revision=True,
+                                    prior_context=prior_ctx,
+                                    pinned_skills=saved_pinned_skills,
+                                )
+                                state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
                             except Exception as exc:
-                                state.events.publish(task_id, "TASK_ERROR", {"error": str(exc)})
+                                if not emitted_error:
+                                    state.events.publish(task_id, "TASK_ERROR", {"error": str(exc)})
                             finally:
                                 state.events.mark_running(task_id, False)
+                                state.end_task_run(task_id)
 
                         threading.Thread(target=_bg_resume_answer, daemon=True).start()
                         self._send_json(
@@ -1336,7 +1460,10 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                         return
 
                     # Legacy delivery_review pipeline clarification (e.g. T017 contract version disambiguation)
-                    with state.runtime_lock:
+                    if not state.try_begin_task_run(task_id):
+                        self._send_json(HTTPStatus.CONFLICT, {"error": f"任务 {task_id} 正在执行中。"})
+                        return
+                    try:
                         rt = state.get_runtime(use_llm=use_llm, enable_cache=True)
                         res = rt.answer_question_and_resume(
                             task_id=task_id,
@@ -1345,15 +1472,22 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                         )
                         res_dict = res.to_dict()
                         state.record_run_metrics(task_id, res.revision, res_dict)
+                    finally:
+                        state.end_task_run(task_id)
                     self._send_json(HTTPStatus.OK, res_dict)
                     return
 
                 # POST /api/tasks/{task_id}/recover
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "recover":
-                    task_id = parts[2]
-                    with state.runtime_lock:
+                    task_id = _validate_task_id(parts[2])
+                    if not state.try_begin_task_run(task_id):
+                        self._send_json(HTTPStatus.CONFLICT, {"error": f"任务 {task_id} 正在执行中，暂不可并发对账。"})
+                        return
+                    try:
                         rt = state.get_runtime(use_llm=False, enable_cache=True)
                         receipts = rt.recover_task(task_id)
+                    finally:
+                        state.end_task_run(task_id)
                     self._send_json(
                         HTTPStatus.OK,
                         {
@@ -1371,15 +1505,20 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                     )
                     return
 
-                # POST /api/tasks/{task_id}/cancel
+                # POST /api/tasks/{task_id}/cancel (non-blocking: immediately bumps epoch + wakes pending approvals!)
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "cancel":
-                    task_id = parts[2]
-                    with state.runtime_lock:
-                        rt = state.get_runtime(use_llm=False, enable_cache=True)
-                        new_epoch = rt.cancel_task(task_id)
+                    task_id = _validate_task_id(parts[2])
+                    woken = state.cancel_pending_confirmations(task_id)
+                    rt = state.get_runtime(use_llm=False, enable_cache=True)
+                    new_epoch = rt.cancel_task(task_id)
                     self._send_json(
                         HTTPStatus.OK,
-                        {"task_id": task_id, "state": "CANCELLED", "execution_epoch": new_epoch},
+                        {
+                            "task_id": task_id,
+                            "state": "CANCELLED",
+                            "execution_epoch": new_epoch,
+                            "cancelled_confirmations": woken,
+                        },
                     )
                     return
 
@@ -1391,7 +1530,7 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                     and parts[3] == "revisions"
                     and parts[5] == "open-local"
                 ):
-                    task_id = parts[2]
+                    task_id = _validate_task_id(parts[2])
                     rev = int(parts[4])
                     target_kind = str(body.get("target") or "folder")
                     rel_dir = self._resolve_verified_release_dir(task_id, rev)
@@ -1421,7 +1560,7 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                 ):
                     import shutil
 
-                    task_id = parts[2]
+                    task_id = _validate_task_id(parts[2])
                     rev = int(parts[4])
                     filename = str(body.get("filename") or "")
                     rel_dir = self._resolve_verified_release_dir(task_id, rev)
@@ -1448,6 +1587,12 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
             except KeyError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Missing field or unknown task: {exc}"})
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except FileNotFoundError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except PermissionError as exc:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
             except Exception as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
 

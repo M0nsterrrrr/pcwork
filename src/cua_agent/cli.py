@@ -169,16 +169,27 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "ui":
         import webbrowser
-        from cua_agent.web.server import serve_workbench
+        from cua_agent.web.server import create_server
 
-        if not args.no_browser:
-            webbrowser.open(f"http://{args.host}:{args.port}")
-        serve_workbench(
+        pkg_root = Path(__file__).resolve().parents[2]
+        project_root = pkg_root if (pkg_root / "skills").exists() else Path.cwd()
+        server, _ = create_server(
             work_dir=args.work_dir,
-            project_root=Path.cwd(),
+            project_root=project_root,
             host=args.host,
             port=args.port,
         )
+        actual_port = server.server_address[1]
+        url = f"http://{args.host}:{actual_port}"
+        print(f"Cloud PC Office Agent Workbench listening on {url}", flush=True)
+        if not args.no_browser:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
         return 0
 
     return 2

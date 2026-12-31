@@ -21,13 +21,15 @@ def load_dotenv_file(env_path: Path | None = None) -> dict[str, str]:
     for p in candidates:
         if p is None or not p.exists():
             continue
-        for raw_line in p.read_text(encoding="utf-8").splitlines():
+        for raw_line in p.read_text(encoding="utf-8-sig").splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
             key, val = line.split("=", 1)
             key = key.strip()
-            val = val.strip().strip('"').strip("'")
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                val = val[1:-1]
             loaded[key] = val
             if key not in os.environ or os.environ[key] == "":
                 os.environ[key] = val
@@ -54,9 +56,9 @@ class ModelConfig:
             ),
             api_key=os.environ.get("CUA_API_KEY", ""),
             model=os.environ.get("CUA_MODEL", "qwen-plus"),
-            timeout_seconds=float(os.environ.get("CUA_TIMEOUT_SECONDS", "90")),
-            max_context_tokens=int(os.environ.get("CUA_MAX_CONTEXT_TOKENS", "128000")),
-            max_output_tokens=int(os.environ.get("CUA_MAX_OUTPUT_TOKENS", "8192")),
+            timeout_seconds=float(os.environ.get("CUA_TIMEOUT_SECONDS") or "90"),
+            max_context_tokens=int(os.environ.get("CUA_MAX_CONTEXT_TOKENS") or "128000"),
+            max_output_tokens=int(os.environ.get("CUA_MAX_OUTPUT_TOKENS") or "8192"),
         )
 
 
@@ -232,7 +234,7 @@ class OpenAICompatibleAdapter:
             "model": self.config.model,
             "messages": messages,
             "temperature": self.config.temperature,
-            "max_tokens": max_tokens or max(self.config.max_output_tokens, 2048),
+            "max_tokens": max_tokens or self.config.max_output_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -240,49 +242,53 @@ class OpenAICompatibleAdapter:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
 
-        stream = self._client.chat.completions.create(**kwargs)
         reasoning_chunks: list[str] = []
         content_chunks: list[str] = []
         tc_acc: dict[int, dict[str, str]] = {}
         finish_reason = "stop"
         usage_obj: Any = None
 
-        for chunk in stream:
-            if getattr(chunk, "usage", None) is not None:
-                usage_obj = chunk.usage
-            if not getattr(chunk, "choices", None):
-                continue
-            ch = chunk.choices[0]
-            if ch.finish_reason:
-                finish_reason = str(ch.finish_reason)
-            delta = ch.delta
-            if delta is None:
-                continue
+        with self._client.chat.completions.create(**kwargs) as stream:
+            for chunk in stream:
+                if getattr(chunk, "usage", None) is not None:
+                    usage_obj = chunk.usage
+                if not getattr(chunk, "choices", None):
+                    continue
+                ch = chunk.choices[0]
+                if ch.finish_reason:
+                    finish_reason = str(ch.finish_reason)
+                delta = ch.delta
+                if delta is None:
+                    continue
 
-            r_delta = getattr(delta, "reasoning_content", None)
-            if not r_delta and getattr(delta, "model_extra", None):
-                r_delta = delta.model_extra.get("reasoning_content")
-            if r_delta:
-                reasoning_chunks.append(r_delta)
-                if on_reasoning_delta is not None:
-                    on_reasoning_delta(r_delta)
+                r_delta = getattr(delta, "reasoning_content", None)
+                if not r_delta and getattr(delta, "model_extra", None):
+                    r_delta = delta.model_extra.get("reasoning_content")
+                if r_delta:
+                    reasoning_chunks.append(r_delta)
+                    if on_reasoning_delta is not None:
+                        on_reasoning_delta(r_delta)
 
-            c_delta = getattr(delta, "content", None)
-            if c_delta:
-                content_chunks.append(c_delta)
-                if on_content_delta is not None:
-                    on_content_delta(c_delta)
+                c_delta = getattr(delta, "content", None)
+                if c_delta:
+                    content_chunks.append(c_delta)
+                    if on_content_delta is not None:
+                        on_content_delta(c_delta)
 
-            if getattr(delta, "tool_calls", None):
-                for tc in delta.tool_calls:
-                    idx = int(tc.index)
-                    entry = tc_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
-                    if tc.id:
-                        entry["id"] = tc.id
-                    if tc.function and tc.function.name:
-                        entry["name"] += tc.function.name
-                    if tc.function and tc.function.arguments:
-                        entry["arguments"] += tc.function.arguments
+                if getattr(delta, "tool_calls", None):
+                    for tc in delta.tool_calls:
+                        raw_idx = getattr(tc, "index", None)
+                        idx = int(raw_idx) if raw_idx is not None else len(tc_acc)
+                        if idx in tc_acc and tc.id and tc_acc[idx]["id"] and tc.id != tc_acc[idx]["id"]:
+                            idx = max(tc_acc.keys(), default=-1) + 1
+                        entry = tc_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                        if tc.id:
+                            entry["id"] = tc.id
+                        if tc.function and tc.function.name:
+                            if entry["name"] != tc.function.name:
+                                entry["name"] += tc.function.name
+                        if tc.function and tc.function.arguments:
+                            entry["arguments"] += tc.function.arguments
 
         latency_ms = (time.monotonic() - t0) * 1000.0
         text = "".join(content_chunks)

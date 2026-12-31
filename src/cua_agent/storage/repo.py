@@ -19,6 +19,7 @@ Retains V3.0's highest-value consistency mechanisms:
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -231,7 +232,8 @@ class TaskRepository:
             yield conn
             conn.execute("COMMIT;")
         except Exception:
-            conn.execute("ROLLBACK;")
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
             raise
         finally:
             conn.close()
@@ -315,6 +317,8 @@ class TaskRepository:
         constraints: dict[str, Any],
         budget: dict[str, Any],
     ) -> dict[str, Any]:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(task_id or "")):
+            raise ValueError(f"非法 task_id（仅允许字母、数字、下划线和连字符）：{task_id!r}")
         now = _utc_now()
         with self._transaction() as conn:
             conn.execute(
@@ -792,7 +796,8 @@ class TaskRepository:
                 WHERE task_id = ?
                   AND operation_key = ?
                   AND state IN ('DONE', 'REUSED')
-                ORDER BY started_at DESC
+                  AND result_ref IS NOT NULL
+                ORDER BY started_at DESC, rowid DESC
                 LIMIT 1;
                 """,
                 (task_id, operation_key),
@@ -856,17 +861,15 @@ class TaskRepository:
                     raise EffectConflictError(
                         f"Effect {effect_key} already exists with a different payload digest."
                     )
-                if existing["state"] in {
-                    EffectState.IN_FLIGHT.value,
-                    EffectState.UNKNOWN.value,
-                    EffectState.RECONCILING.value,
-                    EffectState.CONFLICT.value,
-                }:
-                    raise EffectConflictError(
-                        f"Effect {effect_key} is {existing['state']}; must reconcile before retrying."
-                    )
                 if existing["state"] == EffectState.VERIFIED.value:
                     return dict(existing)
+                if existing["state"] not in {
+                    EffectState.NOT_APPLIED.value,
+                    EffectState.PREPARED.value,
+                }:
+                    raise EffectConflictError(
+                        f"Effect {effect_key} is {existing['state']}; cannot transition to PREPARED."
+                    )
                 # NOT_APPLIED -> PREPARED retry with same effect_key & payload
                 conn.execute(
                     """

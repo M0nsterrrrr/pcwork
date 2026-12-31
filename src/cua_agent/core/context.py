@@ -268,8 +268,8 @@ def compact_tool_history(
 
         # 2. Mask bulky old successful observations -> offload full JSON to scratch_dir
         if len(content) > mask_char_threshold:
-            safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", cid)[:40]
-            obs_id = f"obs_{safe_id}"
+            safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", cid)[:28]
+            obs_id = f"obs_{idx}_{safe_id}"
             file_path_str = ""
             if scratch_dir is not None:
                 obs_file = scratch_dir / f"{obs_id}.json"
@@ -313,13 +313,24 @@ def compact_tool_history(
 
 
 def _safe_history_tail(history: list[dict[str, Any]], max_items: int) -> list[dict[str, Any]]:
-    """Take up to `max_items` trailing messages without leaving orphan `role: tool` messages."""
+    """Take trailing messages without leaving orphan `role: tool` messages or dropping the initial user prompt."""
+    if not history:
+        return []
     if len(history) <= max_items:
         tail = list(history)
     else:
-        tail = list(history[-max_items:])
+        start = len(history) - max_items
+        # Walk backwards if we landed in the middle of a tool-result block so we include its parent assistant turn
+        while start > 0 and history[start].get("role") == "tool":
+            start -= 1
+        tail = list(history[start:])
     while tail and tail[0].get("role") == "tool":
         tail.pop(0)
+    # Preserve the initial user instruction so REBUILD never causes task-goal amnesia or system-only messages (HTTP 400)
+    first_user = next((m for m in history if m.get("role") == "user"), None)
+    if first_user is not None and (not tail or tail[0] is not first_user):
+        if first_user not in tail:
+            tail = [first_user, *tail]
     return tail
 
 
@@ -405,7 +416,7 @@ class ContextBudgetManager:
             trim_limit = 3000 if self.budget >= 8000 else 350
             cutoff = max(0, len(history) - tail_keep)
             for idx, msg in enumerate(history):
-                if idx < cutoff and isinstance(msg.get("content"), str) and len(msg["content"]) > trim_limit + 50:
+                if idx > 0 and idx < cutoff and isinstance(msg.get("content"), str) and len(msg["content"]) > trim_limit + 50:
                     copy_msg = dict(msg)
                     copy_msg["content"] = msg["content"][:trim_limit] + "... [已外置截断，完整内容见产物引用]"
                     compacted_history.append(copy_msg)

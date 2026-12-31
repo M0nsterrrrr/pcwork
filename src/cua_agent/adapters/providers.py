@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -210,6 +211,7 @@ class ModelProfileStore:
         self.project_root = project_root
         self.store_path = work_dir / "model_profiles.json"
         self.work_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
         self._data = self._load_or_bootstrap()
 
     def _load_or_bootstrap(self) -> dict[str, Any]:
@@ -250,31 +252,46 @@ class ModelProfileStore:
         return data
 
     def _persist(self, data: dict[str, Any]) -> None:
-        self.store_path.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        tmp = self.store_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self.store_path)
 
     def _sync_dotenv(self, cfg: ModelConfig) -> None:
-        """Keep project .env synced with active provider so CLI commands also pick up changes."""
+        """Patch only CUA_* keys in project .env while preserving all unrelated secrets/comments."""
         env_path = self.project_root / ".env"
-        lines = [
-            "# Cloud PC Office Agent (MVP) LLM Configuration (auto-synced by NuwaWork UI)",
-            f"CUA_API_BASE_URL={cfg.base_url}",
-            f"CUA_API_KEY={cfg.api_key}",
-            f"CUA_MODEL={cfg.model}",
-            f"CUA_TIMEOUT_SECONDS={int(cfg.timeout_seconds)}",
-            f"CUA_MAX_CONTEXT_TOKENS={cfg.max_context_tokens}",
-            f"CUA_MAX_OUTPUT_TOKENS={cfg.max_output_tokens}",
-            "",
-        ]
+        updates = {
+            "CUA_API_BASE_URL": cfg.base_url,
+            "CUA_API_KEY": cfg.api_key,
+            "CUA_MODEL": cfg.model,
+            "CUA_TIMEOUT_SECONDS": str(int(cfg.timeout_seconds)),
+            "CUA_MAX_CONTEXT_TOKENS": str(cfg.max_context_tokens),
+            "CUA_MAX_OUTPUT_TOKENS": str(cfg.max_output_tokens),
+        }
         try:
-            env_path.write_text("\n".join(lines), encoding="utf-8")
-            os.environ["CUA_API_BASE_URL"] = cfg.base_url
-            os.environ["CUA_API_KEY"] = cfg.api_key
-            os.environ["CUA_MODEL"] = cfg.model
-            os.environ["CUA_MAX_CONTEXT_TOKENS"] = str(cfg.max_context_tokens)
-            os.environ["CUA_MAX_OUTPUT_TOKENS"] = str(cfg.max_output_tokens)
+            existing_lines = (
+                env_path.read_text(encoding="utf-8-sig").splitlines()
+                if env_path.exists()
+                else ["# Cloud PC Office Agent (MVP) LLM Configuration (auto-synced by NuwaWork UI)"]
+            )
+            seen: set[str] = set()
+            out_lines: list[str] = []
+            for ln in existing_lines:
+                stripped = ln.strip()
+                if stripped and not stripped.startswith("#") and "=" in stripped:
+                    k = stripped.split("=", 1)[0].strip()
+                    if k in updates:
+                        out_lines.append(f"{k}={updates[k]}")
+                        seen.add(k)
+                        continue
+                out_lines.append(ln)
+            for k, v in updates.items():
+                if k not in seen:
+                    out_lines.append(f"{k}={v}")
+            tmp = env_path.with_suffix(".env.tmp")
+            tmp.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+            os.replace(tmp, env_path)
+            for k, v in updates.items():
+                os.environ[k] = v
         except OSError:
             pass
 
@@ -325,24 +342,36 @@ class ModelProfileStore:
     ) -> ModelConfig:
         if provider_id not in PRESET_BY_ID:
             raise ValueError(f"Unknown provider_id: {provider_id}")
-        existing = self._data["profiles"].get(provider_id, {})
-        # Keep existing saved API key if user leaves input blank or masked
-        final_key = existing.get("api_key", "")
-        if api_key is not None and api_key.strip() != "" and "****" not in api_key:
-            final_key = api_key.strip()
+        clean_url = str(base_url or "").strip()
+        clean_model = str(model or "").strip()
+        if any(c in clean_url or c in clean_model for c in ("\r", "\n")):
+            raise ValueError("base_url 和 model 不能包含换行符。")
+        if not clean_url.startswith(("http://", "https://")):
+            raise ValueError("base_url 必须以 http:// 或 https:// 开头。")
+        if api_key is not None and any(c in api_key for c in ("\r", "\n")):
+            raise ValueError("api_key 不能包含换行符。")
 
-        self._data["profiles"][provider_id] = {
-            "base_url": base_url.strip(),
-            "api_key": final_key,
-            "model": model.strip(),
-            "max_context_tokens": max(16384, int(max_context_tokens)),
-            "max_output_tokens": max(1024, int(max_output_tokens)),
-            "timeout_seconds": max(15.0, float(timeout_seconds)),
-        }
-        if set_active:
-            self._data["active_provider"] = provider_id
-        self._persist(self._data)
-        active_cfg = self.get_active_config()
-        if set_active:
-            self._sync_dotenv(active_cfg)
-        return active_cfg
+        with self._lock:
+            existing = self._data["profiles"].get(provider_id, {})
+            final_key = existing.get("api_key", "")
+            if api_key is not None:
+                stripped_k = api_key.strip()
+                is_masked = bool(stripped_k) and ("****" in stripped_k or set(stripped_k) == {"*"})
+                if stripped_k and not is_masked:
+                    final_key = stripped_k
+
+            self._data["profiles"][provider_id] = {
+                "base_url": clean_url,
+                "api_key": final_key,
+                "model": clean_model,
+                "max_context_tokens": max(16384, int(max_context_tokens)),
+                "max_output_tokens": max(1024, int(max_output_tokens)),
+                "timeout_seconds": max(15.0, float(timeout_seconds)),
+            }
+            if set_active:
+                self._data["active_provider"] = provider_id
+            self._persist(self._data)
+            active_cfg = self.get_active_config()
+            if set_active:
+                self._sync_dotenv(active_cfg)
+            return active_cfg

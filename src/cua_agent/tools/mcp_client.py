@@ -11,10 +11,12 @@ NuwaWork's NOCA Exact-Call Confirmation UI (`require_confirm: True` by default).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -25,6 +27,11 @@ from typing import Any
 
 _SENSITIVE_KEY_RE = re.compile(r"(key|token|secret|auth|password|cookie)", re.IGNORECASE)
 _MCP_PROTOCOL_VERSION = "2024-11-05"
+_SAFE_STDIO_ENV_KEYS = (
+    "PATH", "PATHEXT", "SYSTEMROOT", "COMSPEC", "WINDIR",
+    "TEMP", "TMP", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH",
+    "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "LANG", "LC_ALL", "PYTHONUTF8",
+)
 
 
 def _mask_secret(val: str) -> str:
@@ -46,15 +53,15 @@ def _sanitize_id(raw: str) -> str:
     return clean[:32] or "mcp"
 
 
-def _parse_jsonrpc_http_body(raw_text: str) -> dict[str, Any]:
-    """Parse either a plain JSON-RPC response or an SSE `data: {...}` stream."""
+def _parse_jsonrpc_http_body(raw_text: str, *, expected_id: int | None = None) -> dict[str, Any]:
+    """Parse either a plain JSON-RPC response or an SSE `data: {...}` stream matching expected_id."""
     txt = raw_text.strip()
     if not txt:
-        return {}
+        raise RuntimeError("MCP HTTP 服务端返回空响应体。")
     if txt.startswith("{"):
         return json.loads(txt)
-    # SSE stream: collect last JSON-RPC data line with result/error
-    last_obj: dict[str, Any] = {}
+    matched: dict[str, Any] | None = None
+    fallback: dict[str, Any] | None = None
     for line in txt.splitlines():
         ln = line.strip()
         if ln.startswith("data:"):
@@ -63,10 +70,17 @@ def _parse_jsonrpc_http_body(raw_text: str) -> dict[str, Any]:
                 try:
                     obj = json.loads(payload)
                     if isinstance(obj, dict):
-                        last_obj = obj
+                        if expected_id is not None and obj.get("id") == expected_id:
+                            matched = obj
+                        elif "result" in obj or "error" in obj:
+                            fallback = obj
                 except json.JSONDecodeError:
                     continue
-    return last_obj
+    if matched is not None:
+        return matched
+    if fallback is not None:
+        return fallback
+    raise RuntimeError(f"MCP HTTP 返回非 JSON-RPC 内容：{txt[:160]}")
 
 
 def call_http_mcp(
@@ -97,10 +111,12 @@ def call_http_mcp(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             sid = resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id") or ""
             raw = resp.read(500_000).decode("utf-8", errors="replace")
-            return _parse_jsonrpc_http_body(raw), sid
+            if payload.get("id") is None:
+                return {}, sid
+            return _parse_jsonrpc_http_body(raw, expected_id=payload.get("id")), sid
 
     session_headers: dict[str, str] = {}
-    # Attempt standard initialize handshake (non-fatal if server is stateless)
+    # Attempt standard initialize + notifications/initialized handshake (non-fatal if server is stateless)
     try:
         _, sid = _post(
             {
@@ -116,6 +132,10 @@ def call_http_mcp(
         )
         if sid:
             session_headers["Mcp-Session-Id"] = sid
+        try:
+            _post({"jsonrpc": "2.0", "method": "notifications/initialized"}, extra_headers=session_headers)
+        except Exception:
+            pass
     except Exception:
         pass
 
@@ -145,15 +165,21 @@ def call_stdio_mcp(
     timeout: float = 15.0,
 ) -> dict[str, Any]:
     """Spawn a local stdio MCP server, run initialize + target JSON-RPC method, and cleanly reap."""
-    if not str(command or "").strip():
+    cmd_str = str(command or "").strip()
+    if not cmd_str:
         raise ValueError("stdio MCP 服务器缺少启动命令 command。")
+    resolved_cmd = shutil.which(cmd_str) or cmd_str
 
-    proc_env = dict(os.environ)
+    # Isolate host LLM secrets (CUA_API_KEY / DASHSCOPE_API_KEY): pass ONLY safe OS runtime vars + explicit server env!
+    proc_env: dict[str, str] = {}
+    for k in _SAFE_STDIO_ENV_KEYS:
+        if k in os.environ:
+            proc_env[k] = os.environ[k]
     for k, v in (env or {}).items():
         proc_env[str(k)] = str(v)
 
     proc = subprocess.Popen(
-        [str(command), *[str(a) for a in (args or [])]],
+        [resolved_cmd, *[str(a) for a in (args or [])]],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -165,6 +191,7 @@ def call_stdio_mcp(
     assert proc.stdin is not None and proc.stdout is not None
 
     out_q: queue.Queue[str | None] = queue.Queue()
+    stderr_chunks: list[str] = []
 
     def _reader() -> None:
         try:
@@ -174,7 +201,17 @@ def call_stdio_mcp(
         finally:
             out_q.put(None)
 
+    def _stderr_drainer() -> None:
+        try:
+            assert proc.stderr is not None
+            for line in proc.stderr:
+                if len(stderr_chunks) < 40:
+                    stderr_chunks.append(line[:200])
+        except Exception:
+            pass
+
     threading.Thread(target=_reader, daemon=True).start()
+    threading.Thread(target=_stderr_drainer, daemon=True).start()
 
     def _send(obj: dict[str, Any]) -> None:
         assert proc.stdin is not None
@@ -191,7 +228,7 @@ def call_stdio_mcp(
             except queue.Empty:
                 continue
             if line is None:
-                err_txt = proc.stderr.read()[:400] if proc.stderr else ""
+                err_txt = "".join(stderr_chunks)[:400]
                 raise RuntimeError(f"stdio MCP 进程提前退出：{err_txt}")
             ln = line.strip()
             if not ln or not ln.startswith("{"):
@@ -230,16 +267,22 @@ def call_stdio_mcp(
             raise RuntimeError(f"MCP {method} 失败：{msg}")
         return dict(res_resp.get("result") or {})
     finally:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                if stream is not None:
+                    stream.close()
+            except Exception:
+                pass
         try:
-            proc.stdin.close()
-        except Exception:
-            pass
-        try:
-            proc.terminate()
-            proc.wait(timeout=2)
+            if os.name == "nt" and proc.poll() is None:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=5)
+            elif proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=3)
         except Exception:
             try:
                 proc.kill()
+                proc.wait(timeout=2)
             except Exception:
                 pass
 
@@ -473,7 +516,12 @@ class MCPRegistry:
             for t in tools:
                 tname = str(t["name"])
                 safe_tname = re.sub(r"[^a-zA-Z0-9_-]", "_", tname)
-                ns_name = f"mcp__{sid}__{safe_tname}"[:64]
+                raw_ns = f"mcp__{sid}__{safe_tname}"
+                if len(raw_ns) > 64 or raw_ns in routing:
+                    h = hashlib.sha256(f"{sid}:{tname}".encode("utf-8")).hexdigest()[:6]
+                    ns_name = f"{raw_ns[:57]}_{h}"
+                else:
+                    ns_name = raw_ns
                 routing[ns_name] = {
                     "server_id": sid,
                     "server_name": cfg.get("name") or sid,

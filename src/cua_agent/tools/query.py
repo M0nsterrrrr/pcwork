@@ -266,6 +266,10 @@ class ControlledQueryEngine:
             raise QueryRejectedError(f"Cannot register empty table {table_name!r} without column_types.")
 
         columns = list(column_types.keys()) if column_types else list(rows[0].keys())
+        _VALID_DUCKDB_TYPE_RE = re.compile(
+            r"^(?:VARCHAR|TEXT|BIGINT|INTEGER|INT|DOUBLE|FLOAT|BOOLEAN|BOOL|DATE|TIMESTAMP|DECIMAL\(\d{1,2}\s*,\s*\d{1,2}\))$",
+            re.IGNORECASE,
+        )
         col_defs: list[str] = []
         for col in columns:
             if not _VALID_IDENT_RE.match(col):
@@ -275,7 +279,9 @@ class ControlledQueryEngine:
                 if column_types and col in column_types
                 else _infer_duckdb_type([r.get(col) for r in rows])
             )
-            col_defs.append(f'"{col}" {dtype}')
+            if not _VALID_DUCKDB_TYPE_RE.match(str(dtype).strip()):
+                raise QueryRejectedError(f"Disallowed DuckDB column type: {dtype!r}")
+            col_defs.append(f'"{col}" {str(dtype).strip()}')
 
         self._conn.execute(f'DROP TABLE IF EXISTS "{table_name}";')
         self._conn.execute(f'CREATE TABLE "{table_name}" ({", ".join(col_defs)});')

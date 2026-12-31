@@ -74,13 +74,15 @@ class UserMemoryStore:
         with self._lock:
             items = self._read_items_unlocked()
             now = _utc_now()
-            for item in items:
+            for i, item in enumerate(items):
                 if str(item.get("key", "")).lower() == clean_key.lower():
                     item["key"] = clean_key
                     item["value"] = clean_val
                     item["category"] = cat
                     item["source"] = source
                     item["updated_at"] = now
+                    # Bump to recency tail so updated memories are never prematurely evicted
+                    items.append(items.pop(i))
                     self._write_items_unlocked(items)
                     return dict(item)
 

@@ -292,10 +292,19 @@ class AuthorizedRoot:
 
         normalized = rel_path.replace("\\", "/")
         parts = [p for p in normalized.split("/") if p != ""]
-        if not parts or any(p in (".", "..") for p in parts):
+        _WIN_RESERVED = {
+            "CON", "PRN", "AUX", "NUL",
+            *(f"COM{i}" for i in range(1, 10)),
+            *(f"LPT{i}" for i in range(1, 10)),
+        }
+        if (
+            not parts
+            or any(p in (".", "..") for p in parts)
+            or any(p.split(".", 1)[0].upper() in _WIN_RESERVED for p in parts)
+        ):
             raise FileBoundaryError(
                 ErrorCode.ACCESS_DENIED,
-                f"Path traversal or empty segment rejected: {rel_path!r}",
+                f"Path traversal, reserved device name, or empty segment rejected: {rel_path!r}",
                 rel_path=rel_path,
             )
 

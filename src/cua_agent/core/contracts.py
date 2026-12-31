@@ -186,6 +186,7 @@ class ConstraintSet(StrictModel):
     deliverables: list[str]
     forbidden: list[str]
     unresolved: list[str] = Field(default_factory=list)
+    user_resolutions: dict[str, Any] = Field(default_factory=dict)
 
 
 class PlanStep(StrictModel):

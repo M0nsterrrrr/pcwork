@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
 import urllib.error
 import urllib.parse
@@ -71,20 +72,37 @@ def _parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
         return {}, text.strip()
     fm_raw, body = m.group(1), m.group(2).strip()
     meta: dict[str, Any] = {}
+    current_list_key: str | None = None
     for line in fm_raw.splitlines():
-        ln = line.strip()
-        if not ln or ln.startswith("#") or ":" not in ln:
+        raw_ln = line.rstrip()
+        ln = raw_ln.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        # YAML block list item (e.g. "  - item")
+        if current_list_key and re.match(r"^\s*-\s+(.+)$", raw_ln):
+            val = re.match(r"^\s*-\s+(.+)$", raw_ln).group(1).strip().strip('"').strip("'")
+            if val:
+                meta.setdefault(current_list_key, []).append(val)
+            continue
+        if ":" not in ln:
+            current_list_key = None
             continue
         k, v = ln.split(":", 1)
         k = k.strip()
         v = v.strip()
-        if v.startswith("[") and v.endswith("]"):
+        if not v:
+            meta[k] = []
+            current_list_key = k
+        elif v.startswith("[") and v.endswith("]"):
             items = [x.strip().strip('"').strip("'") for x in v[1:-1].split(",") if x.strip()]
             meta[k] = items
+            current_list_key = None
         elif v.lower() in ("true", "false"):
             meta[k] = v.lower() == "true"
+            current_list_key = None
         else:
             meta[k] = v.strip('"').strip("'")
+            current_list_key = None
     return meta, body
 
 
@@ -97,17 +115,18 @@ def _format_skill_md(
     body: str,
     origin_url: str = "",
 ) -> str:
-    trig_str = "[" + ", ".join(f'"{t}"' for t in triggers) + "]"
-    tag_str = "[" + ", ".join(f'"{t}"' for t in tags) + "]"
+    clean_desc = re.sub(r"[\r\n]+", " ", str(description or "")).strip().replace('"', "'")
+    trig_str = "[" + ", ".join(f'"{re.sub(r"[\\r\\n,\"]+", " ", t).strip()}"' for t in triggers if str(t).strip()) + "]"
+    tag_str = "[" + ", ".join(f'"{re.sub(r"[\\r\\n,\"]+", " ", t).strip()}"' for t in tags if str(t).strip()) + "]"
     lines = [
         "---",
         f"name: {name}",
-        f"description: {description}",
+        f'description: "{clean_desc}"',
         f"triggers: {trig_str}",
         f"tags: {tag_str}",
     ]
     if origin_url:
-        lines.append(f"origin_url: {origin_url}")
+        lines.append(f"origin_url: {re.sub(r'[\\r\\n]+', '', origin_url).strip()}")
     lines.append("---")
     return "\n".join(lines) + f"\n\n{body.strip()}\n"
 
@@ -189,7 +208,9 @@ def parse_github_url(url: str) -> dict[str, Any]:
     if len(parts) >= 5 and parts[2] == "blob":
         branch = parts[3]
         subpath = "/".join(parts[4:])
-        raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{subpath}"
+        q_branch = urllib.parse.quote(branch, safe="")
+        q_path = urllib.parse.quote(subpath, safe="/")
+        raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{q_branch}/{q_path}"
         return {"kind": "raw_file", "owner": owner, "repo": repo, "branch": branch, "path": subpath, "raw_url": raw_url}
 
     if len(parts) >= 4 and parts[2] == "tree":
@@ -329,16 +350,16 @@ class SkillRegistry:
         return loaded
 
     def delete_user_skill(self, name: str) -> bool:
-        clean_name = Path(str(name or "")).name
-        target_dir = self.user_dir / clean_name
-        if not target_dir.exists() or not target_dir.is_dir():
+        raw_name = str(name or "").strip()
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", raw_name):
             return False
-        for f in target_dir.rglob("*"):
-            if f.is_file():
-                f.unlink(missing_ok=True)
-        target_dir.rmdir()
+        target_dir = (self.user_dir / raw_name).resolve()
+        user_root = self.user_dir.resolve()
+        if target_dir.parent != user_root or not target_dir.exists() or not target_dir.is_dir():
+            return False
+        shutil.rmtree(target_dir)
         disabled = self._load_disabled_set()
-        disabled.discard(clean_name)
+        disabled.discard(raw_name)
         self._save_disabled_set(disabled)
         return True
 
@@ -414,15 +435,17 @@ class SkillRegistry:
         subpath = info.get("path", "").strip("/")
 
         # Case 2: Try direct SKILL.md inside target directory first
-        direct_candidates = [f"{subpath}/SKILL.md".strip("/")]
+        direct_candidates = [f"{subpath}/SKILL.md".strip("/"), f"{subpath}/skill.md".strip("/")]
         if not subpath:
-            direct_candidates.append("SKILL.md")
+            direct_candidates.extend(["SKILL.md", "skill.md"])
+        q_branch = urllib.parse.quote(branch, safe="")
         for cand_path in dict.fromkeys(direct_candidates):
-            raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{cand_path}"
+            q_cand = urllib.parse.quote(cand_path, safe="/")
+            raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{q_branch}/{q_cand}"
             try:
                 raw_text = get_bytes(raw_url).decode("utf-8", errors="replace")
                 if raw_text.strip():
-                    blob_url = f"https://github.com/{owner}/{repo}/blob/{branch}/{cand_path}"
+                    blob_url = f"https://github.com/{owner}/{repo}/blob/{q_branch}/{q_cand}"
                     entry = self._install_raw_skill_text(
                         raw_text,
                         origin_url=blob_url,
@@ -434,6 +457,8 @@ class SkillRegistry:
             except urllib.error.HTTPError as exc:
                 if exc.code != 404:
                     raise
+            except ValueError:
+                raise
             except Exception:
                 continue
 
@@ -442,9 +467,9 @@ class SkillRegistry:
         discovered: list[dict[str, str]] = []
         for sp in scan_paths:
             api_url = (
-                f"https://api.github.com/repos/{owner}/{repo}/contents/{urllib.parse.quote(sp)}?ref={urllib.parse.quote(branch)}"
+                f"https://api.github.com/repos/{owner}/{repo}/contents/{urllib.parse.quote(sp, safe='/')}?ref={q_branch}"
                 if sp
-                else f"https://api.github.com/repos/{owner}/{repo}/contents?ref={urllib.parse.quote(branch)}"
+                else f"https://api.github.com/repos/{owner}/{repo}/contents?ref={q_branch}"
             )
             try:
                 items = json.loads(get_bytes(api_url).decode("utf-8"))
@@ -460,22 +485,24 @@ class SkillRegistry:
                     if dname.startswith("."):
                         continue
                     dpath = str(it.get("path") or "").strip("/")
+                    q_dpath = urllib.parse.quote(f"{dpath}/SKILL.md", safe="/")
                     discovered.append(
                         {
                             "name": dname,
                             "path": f"{dpath}/SKILL.md",
-                            "url": f"https://github.com/{owner}/{repo}/blob/{branch}/{dpath}/SKILL.md",
-                            "raw_url": f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{dpath}/SKILL.md",
+                            "url": f"https://github.com/{owner}/{repo}/blob/{q_branch}/{q_dpath}",
+                            "raw_url": f"https://raw.githubusercontent.com/{owner}/{repo}/{q_branch}/{q_dpath}",
                         }
                     )
                 elif it.get("type") == "file" and str(it.get("name") or "").lower().endswith(".md") and str(it.get("name") or "").lower() != "readme.md":
                     fpath = str(it.get("path") or "").strip("/")
+                    q_fpath = urllib.parse.quote(fpath, safe="/")
                     discovered.append(
                         {
                             "name": Path(fpath).stem,
                             "path": fpath,
-                            "url": f"https://github.com/{owner}/{repo}/blob/{branch}/{fpath}",
-                            "raw_url": f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{fpath}",
+                            "url": f"https://github.com/{owner}/{repo}/blob/{q_branch}/{q_fpath}",
+                            "raw_url": f"https://raw.githubusercontent.com/{owner}/{repo}/{q_branch}/{q_fpath}",
                         }
                     )
             if discovered:

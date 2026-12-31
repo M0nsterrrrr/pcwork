@@ -35,7 +35,7 @@ from cua_agent.core.contracts import (
 from cua_agent.tools.files import AuthorizedRoot, SnapshotManager, SnapshotManifest
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@")
-_LEAK_RE = re.compile(r"[A-Za-z]:\\|/(?:Users|home)/[^/\s]+/|\bsk-[A-Za-z0-9]{16,}\b")
+_LEAK_RE = re.compile(r"[A-Za-z]:[\\/]|/(?:Users|home)/[^/\s]+/|\bsk-[A-Za-z0-9_-]{16,}\b")
 
 
 def _sha256_file(path: Path) -> str:
@@ -182,7 +182,16 @@ class IndependentVerifier:
             )
 
         # 5. Re-open checklist workbook (data_only=False)
-        wb = openpyxl.load_workbook(stage_dir / CHECKLIST_FILENAME, data_only=False)
+        try:
+            wb = openpyxl.load_workbook(stage_dir / CHECKLIST_FILENAME, data_only=False)
+        except Exception as exc:
+            return VerificationReport(
+                status="FAIL",
+                requirement="CHECKLIST_VALID_XLSX",
+                affected_steps=["S6", "S8"],
+                publish_allowed=False,
+                details={"error": str(exc)},
+            )
         for sheet_name, cols in CHECKLIST_SHEETS.items():
             if sheet_name not in wb.sheetnames:
                 return VerificationReport(
@@ -205,7 +214,11 @@ class IndependentVerifier:
             for r in range(2, ws.max_row + 1):
                 for c in range(1, ws.max_column + 1):
                     cell = ws.cell(row=r, column=c)
-                    if cell.data_type == "f" or (isinstance(cell.value, str) and cell.value.startswith(_FORMULA_PREFIXES)):
+                    if cell.data_type == "f" or (
+                        isinstance(cell.value, str)
+                        and cell.value
+                        and (cell.value[0] in ("\t", "\r", "\n") or cell.value.lstrip(" \t\r\n").startswith(_FORMULA_PREFIXES))
+                    ):
                         return VerificationReport(
                             status="FAIL",
                             requirement="CHECKLIST_NO_FORMULAS",

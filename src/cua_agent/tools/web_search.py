@@ -30,7 +30,7 @@ _USER_AGENT = (
 
 
 def _is_safe_public_url(url: str) -> tuple[bool, str]:
-    """Reject non-http(s) schemes and SSRF attempts to loopback/private/link-local hosts."""
+    """Reject non-http(s) schemes and SSRF attempts (loopback, private, CGNAT/Alibaba metadata, link-local, DNS failure)."""
     parsed = urllib.parse.urlparse(url.strip())
     if parsed.scheme not in ("http", "https"):
         return False, f"仅允许 http/https 协议，已拒绝：{parsed.scheme!r}"
@@ -39,21 +39,41 @@ def _is_safe_public_url(url: str) -> tuple[bool, str]:
         return False, "禁止抓取本机 loopback 地址。"
     try:
         infos = socket.getaddrinfo(host, None)
-        for info in infos:
-            ip_str = info[4][0]
-            ip_obj = ipaddress.ip_address(ip_str)
-            if (
-                ip_obj.is_loopback
-                or ip_obj.is_private
-                or ip_obj.is_link_local
-                or ip_obj.is_reserved
-                or ip_obj.is_multicast
-            ):
-                return False, f"禁止抓取内网/保留 IP 地址：{host} ({ip_str})"
     except OSError:
-        # DNS resolution failure will be caught cleanly during fetch
-        pass
+        return False, f"域名解析失败或不可达：{host}"
+    if not infos:
+        return False, f"域名未解析到有效公网地址：{host}"
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+            ip_obj = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+        except ValueError:
+            return False, f"无效 IP 地址：{ip_str}"
+        if (
+            not ip_obj.is_global
+            or ip_obj.is_loopback
+            or ip_obj.is_private
+            or ip_obj.is_link_local
+            or ip_obj.is_reserved
+            or ip_obj.is_multicast
+            or ip_obj.is_unspecified
+        ):
+            return False, f"禁止抓取内网/云元数据/非公网 IP 地址：{host} ({ip_str})"
     return True, ""
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-validates every HTTP 3xx redirect target against SSRF rules (max 5 hops)."""
+
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        safe, err = _is_safe_public_url(resolved)
+        if not safe:
+            raise urllib.error.URLError(f"POLICY_DENIED: 重定向目标被 SSRF 防护拦截：{err}")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
 def _strip_html_to_text(raw_html: str) -> tuple[str, str, list[dict[str, str]]]:
@@ -100,6 +120,8 @@ def _try_bailian_cli_search(query: str, count: int) -> dict[str, Any] | None:
             [bl_bin, "search", "web", "--query", query],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=20,
         )
         if proc.returncode == 0 and proc.stdout.strip():
@@ -142,6 +164,8 @@ def _try_dashscope_mcp_search(query: str, count: int) -> dict[str, Any] | None:
     try:
         with urllib.request.urlopen(req, timeout=12) as resp:
             raw = resp.read(30000).decode("utf-8", "ignore")
+            if not raw.strip() or '"error"' in raw[:400]:
+                return None
             return {
                 "status": "OK",
                 "backend": "dashscope_websearch_mcp",
@@ -247,15 +271,22 @@ def web_fetch(url: str, *, max_chars: int = 25000) -> dict[str, Any]:
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         },
     )
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with opener.open(req, timeout=15) as resp:
             final_url = resp.geturl()
+            safe_final, err_final = _is_safe_public_url(final_url)
+            if not safe_final:
+                return {"status": "ERROR", "code": "POLICY_DENIED", "message": err_final}
             ctype = resp.headers.get("Content-Type", "")
             raw_bytes = resp.read(350000)
     except urllib.error.HTTPError as exc:
         return {"status": "ERROR", "message": f"HTTP {exc.code} 访问失败：{raw_url}"}
     except Exception as exc:
-        return {"status": "ERROR", "message": f"抓取网页失败：{exc}"}
+        msg = str(exc)
+        if "POLICY_DENIED" in msg:
+            return {"status": "ERROR", "code": "POLICY_DENIED", "message": msg}
+        return {"status": "ERROR", "message": f"抓取网页失败：{msg}"}
 
     decoded = None
     for enc in ("utf-8", "gb18030", "latin-1"):

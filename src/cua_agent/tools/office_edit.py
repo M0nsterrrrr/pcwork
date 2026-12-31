@@ -24,11 +24,18 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from pptx import Presentation
 from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.util import Inches, Pt
 
 _PARA_PATH_RE = re.compile(r"^paragraph\[(\d+)\]$", re.IGNORECASE)
 _CELL_PATH_RE = re.compile(r"^table\[(\d+)\]\.cell\[(\d+)\s*,\s*(\d+)\]$", re.IGNORECASE)
 _FORMULA_PREFIXES = ("=", "+", "-", "@")
+_EXCEL_COORD_RE = re.compile(r"^[A-Z]{1,3}[1-9]\d{0,6}$")
+_DANGEROUS_EXCEL_FN_RE = re.compile(
+    r"\b(WEBSERVICE|HYPERLINK|RTD|FILTERXML|CALL|REGISTER\.ID|EXEC|CMD)\s*\(",
+    re.IGNORECASE,
+)
+_INVALID_SHEET_CHARS_RE = re.compile(r"[\\/?*\[\]:]")
 
 
 def detect_external_office_clis() -> list[str]:
@@ -149,8 +156,10 @@ def docx_patch_elements(
         raise ValueError("patches 不能为空。")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source_path, output_path)
-    doc = docx.Document(str(output_path))
+    doc = docx.Document(str(source_path))
+    # Snapshot original paragraph references BEFORE mutations so insert_after_paragraph
+    # does not shift indices for subsequent patches in the same batch.
+    orig_paragraphs = list(doc.paragraphs)
 
     applied: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -165,10 +174,10 @@ def docx_patch_elements(
                 m = _PARA_PATH_RE.match(elem_path)
                 if m:
                     idx = int(m.group(1))
-            if idx is None or not (0 <= int(idx) < len(doc.paragraphs)):
+            if idx is None or not (0 <= int(idx) < len(orig_paragraphs)):
                 errors.append(f"patch[{i}]: 无效段落索引 {idx!r} (path={elem_path!r})")
                 continue
-            p = doc.paragraphs[int(idx)]
+            p = orig_paragraphs[int(idx)]
             old_t = p.text
             new_t = str(patch.get("text") or "")
             _set_paragraph_text_preserve_style(p, new_t)
@@ -209,11 +218,14 @@ def docx_patch_elements(
             hits = 0
             target_idx = patch.get("index")
             if target_idx is not None:
-                if 0 <= int(target_idx) < len(doc.paragraphs):
-                    p = doc.paragraphs[int(target_idx)]
+                if 0 <= int(target_idx) < len(orig_paragraphs):
+                    p = orig_paragraphs[int(target_idx)]
                     if old_sub in p.text:
                         _set_paragraph_text_preserve_style(p, p.text.replace(old_sub, new_sub))
                         hits += 1
+                else:
+                    errors.append(f"patch[{i}]: replace_text 段落索引越界 {target_idx!r}")
+                    continue
             else:
                 for p in doc.paragraphs:
                     if old_sub in p.text:
@@ -226,7 +238,10 @@ def docx_patch_elements(
                                 if old_sub in p.text:
                                     _set_paragraph_text_preserve_style(p, p.text.replace(old_sub, new_sub))
                                     hits += 1
-            applied.append({"op": op, "old_text": old_sub[:60], "new_text": new_sub[:60], "occurrences": hits})
+            if hits == 0:
+                errors.append(f"patch[{i}]: 未找到匹配文本 old_text={old_sub[:60]!r}")
+            else:
+                applied.append({"op": op, "old_text": old_sub[:60], "new_text": new_sub[:60], "occurrences": hits})
 
         elif op == "insert_after_paragraph":
             idx = patch.get("index")
@@ -234,20 +249,32 @@ def docx_patch_elements(
                 m = _PARA_PATH_RE.match(elem_path)
                 if m:
                     idx = int(m.group(1))
-            if idx is None or not (0 <= int(idx) < len(doc.paragraphs)):
+            if idx is None or not (0 <= int(idx) < len(orig_paragraphs)):
                 errors.append(f"patch[{i}]: 无效插入位置 {idx!r}")
                 continue
             new_t = str(patch.get("text") or "")
-            _insert_paragraph_after(doc.paragraphs[int(idx)], new_t, style_name=patch.get("style"))
+            _insert_paragraph_after(orig_paragraphs[int(idx)], new_t, style_name=patch.get("style"))
             applied.append({"op": op, "after": f"paragraph[{idx}]", "inserted": new_t[:80]})
 
         else:
             errors.append(f"patch[{i}]: 不支持的操作 op={op!r}")
 
+    if not applied:
+        return {
+            "status": "ERROR",
+            "filename": output_path.name,
+            "applied_count": 0,
+            "applied": [],
+            "errors": errors or ["未应用任何修改。"],
+            "paragraph_count": len([p for p in doc.paragraphs if p.text.strip()]),
+            "table_count": len(doc.tables),
+            "size_bytes": 0,
+        }
+
     doc.save(str(output_path))
     reopened = docx.Document(str(output_path))
     return {
-        "status": "OK" if applied else "ERROR",
+        "status": "OK",
         "filename": output_path.name,
         "applied_count": len(applied),
         "applied": applied,
@@ -259,9 +286,28 @@ def docx_patch_elements(
 
 
 def _safe_excel_cell(val: Any, *, allow_formula: bool = False) -> Any:
-    if isinstance(val, str) and val and val[0] in _FORMULA_PREFIXES and not allow_formula:
-        return "'" + val
+    if isinstance(val, str) and not allow_formula:
+        stripped = val.lstrip(" \t\r\n")
+        if stripped and stripped[0] in _FORMULA_PREFIXES:
+            return "'" + val
     return val
+
+
+def _sanitize_sheet_name(raw_name: Any) -> str:
+    cleaned = _INVALID_SHEET_CHARS_RE.sub("_", str(raw_name or "Sheet1")).strip().strip("'")
+    return (cleaned or "Sheet1")[:31]
+
+
+def _validate_excel_formula(coord: str, formula_str: str) -> tuple[str, str]:
+    c_up = str(coord or "").strip().upper()
+    if not _EXCEL_COORD_RE.match(c_up):
+        raise ValueError(f"非法 Excel 单元格坐标：{coord!r}")
+    fstr = str(formula_str or "").strip()
+    if not fstr.startswith("="):
+        fstr = "=" + fstr
+    if _DANGEROUS_EXCEL_FN_RE.search(fstr) or "|" in fstr:
+        raise ValueError(f"安全拦截：Excel 公式包含高危外部函数或 DDE 语法：{fstr[:60]!r}")
+    return c_up, fstr
 
 
 def xlsx_write_sheet(
@@ -276,7 +322,8 @@ def xlsx_write_sheet(
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if source_path is not None:
-        shutil.copy2(source_path, output_path)
+        if source_path.resolve() != output_path.resolve():
+            shutil.copy2(source_path, output_path)
         wb = openpyxl.load_workbook(str(output_path))
     else:
         wb = openpyxl.Workbook()
@@ -292,7 +339,7 @@ def xlsx_write_sheet(
 
     written_sheets: list[dict[str, Any]] = []
     for spec in sheets:
-        sname = str(spec.get("name") or "Sheet1").strip()[:31]
+        sname = _sanitize_sheet_name(spec.get("name") or "Sheet1")
         if sname in wb.sheetnames:
             idx = wb.sheetnames.index(sname)
             del wb[sname]
@@ -308,7 +355,8 @@ def xlsx_write_sheet(
         row_cursor = 1
         if headers:
             for ci, h in enumerate(headers, start=1):
-                cell = ws.cell(row=row_cursor, column=ci, value=str(h))
+                safe_h = _safe_excel_cell(str(h), allow_formula=False)
+                cell = ws.cell(row=row_cursor, column=ci, value=safe_h)
                 cell.fill = header_fill
                 cell.font = header_font
                 cell.border = grid_border
@@ -333,10 +381,8 @@ def xlsx_write_sheet(
 
         # Apply explicit trusted formulas (e.g. {"C10": "=SUM(C2:C9)"})
         for coord, formula_str in formulas.items():
-            fstr = str(formula_str).strip()
-            if not fstr.startswith("="):
-                fstr = "=" + fstr
-            cell = ws[str(coord).upper()]
+            c_up, fstr = _validate_excel_formula(str(coord), str(formula_str))
+            cell = ws[c_up]
             cell.value = fstr
             cell.font = Font(name="Microsoft YaHei", size=10, bold=True, color="0F172A")
             cell.border = grid_border
@@ -369,21 +415,28 @@ def pptx_read(path: Path, *, max_slides: int = 60) -> dict[str, Any]:
         title_text = ""
         texts: list[str] = []
         tables: list[list[list[str]]] = []
-        for shape in slide.shapes:
-            if shape.has_text_frame:
-                txt = "\n".join(p.text.strip() for p in shape.text_frame.paragraphs if p.text.strip())
-                if not txt:
-                    continue
-                if slide.shapes.title is not None and shape == slide.shapes.title:
-                    title_text = txt
-                else:
-                    texts.append(txt)
-            elif shape.has_table:
-                tbl_rows = [
-                    [c.text.strip().replace("\n", " ") for c in row.cells]
-                    for row in shape.table.rows
-                ]
-                tables.append(tbl_rows)
+
+        def _visit_shapes(shapes_iter: Any) -> None:
+            nonlocal title_text
+            for shape in shapes_iter:
+                if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                    _visit_shapes(shape.shapes)
+                elif shape.has_text_frame:
+                    txt = "\n".join(p.text.strip() for p in shape.text_frame.paragraphs if p.text.strip())
+                    if not txt:
+                        continue
+                    if slide.shapes.title is not None and shape == slide.shapes.title:
+                        title_text = txt
+                    else:
+                        texts.append(txt)
+                elif shape.has_table:
+                    tbl_rows = [
+                        [c.text.strip().replace("\n", " ") for c in row.cells]
+                        for row in shape.table.rows
+                    ]
+                    tables.append(tbl_rows)
+
+        _visit_shapes(slide.shapes)
         notes = ""
         if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
             notes = slide.notes_slide.notes_text_frame.text.strip()
@@ -496,7 +549,8 @@ def pptx_create(
 
         if isinstance(table_spec, dict):
             t_headers = [str(h) for h in (table_spec.get("headers") or [])]
-            t_rows = list(table_spec.get("rows") or [])
+            raw_rows = list(table_spec.get("rows") or [])
+            t_rows = [list(r) if isinstance(r, (list, tuple)) else [r] for r in raw_rows]
             ncols = max(len(t_headers), max((len(r) for r in t_rows), default=0))
             nrows = (1 if t_headers else 0) + len(t_rows)
             if ncols > 0 and nrows > 0:

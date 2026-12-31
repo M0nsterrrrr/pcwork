@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -40,7 +41,7 @@ def sha256_file(path: Path) -> str:
 
 def _sanitize_excel_text(value: Any) -> str:
     s = "" if value is None else str(value)
-    if s and s.startswith(_FORMULA_PREFIXES):
+    if s and (s[0] in ("\t", "\r", "\n") or s.lstrip(" \t\r\n").startswith(_FORMULA_PREFIXES)):
         return f"'{s}"
     return s
 
@@ -128,11 +129,13 @@ def stage_archive_zip(
             ext = src_file.suffix
             doc_type = DocType(item["doc_type"])
             label = "合同" if doc_type == DocType.CONTRACT else "验收单"
-            arcname = f"{item['project_id']}/{label}{ext}"
+            pid = str(item["project_id"]).strip()
+            if not re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fff]{1,64}", pid) or ".." in pid:
+                raise ValueError(f"Unsafe project_id for ZIP archive member: {pid!r}")
+            arcname = f"{pid}/{label}{ext}"
             if arcname in seen_arcnames:
-                # Disambiguate safely if multiple approved files exist for same slot
                 stem_suffix = len(seen_arcnames) + 1
-                arcname = f"{item['project_id']}/{label}_{stem_suffix}{ext}"
+                arcname = f"{pid}/{label}_{stem_suffix}{ext}"
             seen_arcnames.add(arcname)
             zf.write(src_file, arcname=arcname)
             manifest_members.append(

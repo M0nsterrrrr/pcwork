@@ -989,6 +989,7 @@
     let modePopoverOpen = false;
     let modePopoverAnchor = "home";
     let currentAccessMode = localStorage.getItem("nuwawork_access_mode") || "full_with_confirm";
+    let isSubmitting = false;
 
     // Dir browser state
     let dirModalCur = "";
@@ -1008,7 +1009,23 @@
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function escJs(s) {
+      return esc(
+        String(s ?? "")
+          .replace(/\\/g, "\\\\")
+          .replace(/'/g, "\\'")
+          .replace(/\r/g, "\\r")
+          .replace(/\n/g, "\\n")
+      );
+    }
+
+    function safeHref(u) {
+      const s = String(u ?? "").trim();
+      return /^https?:\/\//i.test(s) ? esc(s) : "#";
     }
 
     function renderInlineMd(text) {
@@ -1214,11 +1231,11 @@
       const html = [
         ...pinnedSkills.map(
           (name) =>
-            `<span class="pinned-chip skill">🧩 ${esc(name)}<span class="pinned-chip-x" title="取消勾选" onclick="togglePinnedSkill('${esc(name)}')">×</span></span>`
+            `<span class="pinned-chip skill">🧩 ${esc(name)}<span class="pinned-chip-x" title="取消勾选" onclick="togglePinnedSkill('${escJs(name)}')">×</span></span>`
         ),
         ...pinnedFiles.map(
           (fp) =>
-            `<span class="pinned-chip file">📎 ${esc(fp)}<span class="pinned-chip-x" title="移除文件" onclick="togglePinnedFile('${esc(fp)}')">×</span></span>`
+            `<span class="pinned-chip file">📎 ${esc(fp)}<span class="pinned-chip-x" title="移除文件" onclick="togglePinnedFile('${escJs(fp)}')">×</span></span>`
         ),
       ].join("");
       const h = document.getElementById("homePinnedChips");
@@ -1299,7 +1316,7 @@
                 const checked = pinnedSkills.includes(s.name);
                 const srcTag = s.source === "github" ? "GitHub" : s.source === "user" ? "自定义" : "内置";
                 return `
-                  <div class="plus-sub-row ${checked ? "checked" : ""}" onclick="togglePinnedSkill('${esc(s.name)}')" title="${esc(s.description)}">
+                  <div class="plus-sub-row ${checked ? "checked" : ""}" onclick="togglePinnedSkill('${escJs(s.name)}')" title="${esc(s.description)}">
                     <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">🧩 ${esc(s.name)} <span style="font-size:10.5px;color:var(--text-muted)">${srcTag}</span></span>
                     <span style="color:${checked ? "var(--accent)" : "transparent"};font-weight:700">✓</span>
                   </div>`;
@@ -1319,7 +1336,7 @@
                 const rp = f.rel_path || f.name;
                 const checked = pinnedFiles.includes(rp);
                 return `
-                  <div class="plus-sub-row ${checked ? "checked" : ""}" onclick="togglePinnedFile('${esc(rp)}')">
+                  <div class="plus-sub-row ${checked ? "checked" : ""}" onclick="togglePinnedFile('${escJs(rp)}')">
                     <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-family:var(--mono)">📄 ${esc(rp)}</span>
                     <span style="color:${checked ? "#38bdf8" : "transparent"};font-weight:700">✓</span>
                   </div>`;
@@ -1334,7 +1351,7 @@
           ? list
               .map(
                 (s) => `
-                  <div class="plus-sub-row ${s.enabled ? "checked" : ""}" onclick="quickToggleMcpFromPlus('${esc(s.id)}', ${!s.enabled})">
+                  <div class="plus-sub-row ${s.enabled ? "checked" : ""}" onclick="quickToggleMcpFromPlus('${escJs(s.id)}', ${!s.enabled})">
                     <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">🔌 ${esc(s.name)} <span style="font-size:10.5px;color:var(--text-muted)">(${esc(s.transport)})</span></span>
                     <span style="color:${s.enabled ? "var(--green)" : "var(--text-muted)"};font-weight:700">${s.enabled ? "✓" : "○"}</span>
                   </div>`
@@ -1664,7 +1681,7 @@
         .slice(0, 4)
         .map(
           (s) =>
-            `<button class="sugg-pill" onclick="document.getElementById('homePrompt').value='${esc(s)}';document.getElementById('homePrompt').focus()">
+            `<button class="sugg-pill" onclick="document.getElementById('homePrompt').value='${escJs(s)}';document.getElementById('homePrompt').focus()">
                <span>${esc(s)}</span><span style="color:var(--text-muted)">↗</span>
              </button>`
         )
@@ -1733,7 +1750,7 @@
       for (const [wsPath, tasks] of groups.entries()) {
         const isCur = wsPath === currentWorkspace;
         html += `
-          <div class="ws-folder-head ${isCur ? "active-ws" : ""}" onclick="setWorkspace('${esc(wsPath.replace(/\\/g, "\\\\"))}');goHome()">
+          <div class="ws-folder-head ${isCur ? "active-ws" : ""}" onclick="setWorkspace('${escJs(wsPath)}');goHome()">
             <span>📁</span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${esc(folderBasename(wsPath))}</span>
           </div>
@@ -1742,7 +1759,7 @@
               .slice(0, 3)
               .map(
                 (t) => `
-              <div class="sb-task-row ${t.task_id === activeTaskId ? "active" : ""}" onclick="openTask('${esc(t.task_id)}')">
+              <div class="sb-task-row ${t.task_id === activeTaskId ? "active" : ""}" onclick="openTask('${escJs(t.task_id)}')">
                 <span class="sb-task-label">${esc(t.user_text)}</span>
                 <span class="sb-task-time">${esc((t.updated_at || "").slice(5, 10))}</span>
               </div>`
@@ -1762,9 +1779,12 @@
 
     function goHome() {
       stopEventStream();
+      stopTurnTimer();
       activeTaskId = null;
       activeHistory = null;
       activeArtifacts = null;
+      document.getElementById("drawerRevTabs").innerHTML = "";
+      document.getElementById("followupQuickRow").innerHTML = "";
       document.getElementById("homeView").style.display = "flex";
       document.getElementById("threadView").classList.remove("active");
       document.getElementById("topbar").classList.remove("bordered");
@@ -2340,16 +2360,16 @@
         footer.className = "nuwa-answer-footer";
         const urls = data.fetched_urls || [];
         const srcLinks = urls.length
-          ? `<span style="color:var(--text-secondary)">🌐 ${urls.length} 个来源：${urls.slice(0, 3).map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);margin-right:6px">${esc(u.replace(/^https?:\/\//, "").slice(0, 32))}</a>`).join("")}</span>`
+          ? `<span style="color:var(--text-secondary)">🌐 ${urls.length} 个来源：${urls.slice(0, 3).map((u) => `<a href="${safeHref(u)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);margin-right:6px">${esc(u.replace(/^https?:\/\//, "").slice(0, 32))}</a>`).join("")}</span>`
           : "";
         const rawCopy = (streamState.assistantEl && streamState.assistantEl.dataset.raw) || data.final_answer || "";
         footer.innerHTML = `
-          <button class="nuwa-foot-btn" id="copyBtn_${esc(data.task_id)}_r${rev}">📋 复制回复</button>
+          <button class="nuwa-foot-btn">📋 复制回复</button>
           <span>${esc(data.model_name || "")} · ${(data.total_tokens || 0).toLocaleString()} tokens · ${formatElapsed((data.active_latency_ms || 0) / 1000)}</span>
           ${srcLinks}
         `;
         streamState.turnWrap.appendChild(footer);
-        const cbtn = footer.querySelector(`#copyBtn_${data.task_id}_r${rev}`);
+        const cbtn = footer.querySelector(".nuwa-foot-btn");
         if (cbtn) cbtn.onclick = () => copyTextToClipboard(cbtn, rawCopy);
 
         const staged = data.staged_files || [];
@@ -2397,16 +2417,18 @@
             发布目录：${esc(data.release_dir || "")}
           </div>
           <div class="action-row">
-            ${docxFile ? `<button class="btn btn-accent" onclick="openLocal('${esc(docxFile)}', ${rev})">📝 用 Word 打开新文档</button>` : ""}
-            ${docxFile ? `<button class="btn btn-green" onclick="exportToWorkspace('${esc(docxFile)}', ${rev})">📥 导出副本到工作空间</button>` : ""}
+            ${docxFile ? `<button class="btn btn-accent" onclick="openLocal('${escJs(docxFile)}', ${rev})">📝 用 Word 打开新文档</button>` : ""}
+            ${docxFile ? `<button class="btn btn-green" onclick="exportToWorkspace('${escJs(docxFile)}', ${rev})">📥 导出副本到工作空间</button>` : ""}
             <button class="btn" onclick="openLocal('folder', ${rev})">📂 打开交付文件夹</button>
             <button class="btn" onclick="inspectRev(${rev})">🔍 在右侧查看详情</button>
           </div>
         `;
         streamState.turnWrap.appendChild(card);
         scrollThreadBottom();
-        refreshTasks();
-        inspectRev(rev, false);
+        if (streamState.isLive) {
+          refreshTasks();
+          inspectRev(rev, false);
+        }
         return;
       }
 
@@ -2423,7 +2445,7 @@
         err.innerHTML = `<div style="color:var(--red);font-weight:600">❌ 执行出错：${esc(data.error)}</div>`;
         inner.appendChild(err);
         scrollThreadBottom();
-        refreshTasks();
+        if (streamState.isLive) refreshTasks();
       }
     }
 
@@ -2432,6 +2454,10 @@
       const es = new EventSource(`/api/tasks/${encodeURIComponent(taskId)}/stream?after=${afterSeq}`);
       currentEventSource = es;
       es.onmessage = (e) => {
+        if (activeTaskId !== taskId) {
+          es.close();
+          return;
+        }
         try {
           const ev = JSON.parse(e.data);
           handleStreamEvent(ev);
@@ -2440,11 +2466,13 @@
       es.addEventListener("end", () => {
         es.close();
         currentEventSource = null;
+        stopTurnTimer();
         refreshTasks();
       });
       es.onerror = () => {
         es.close();
         currentEventSource = null;
+        stopTurnTimer();
       };
     }
 
@@ -2468,6 +2496,7 @@
     }
 
     async function sendFromHome() {
+      if (isSubmitting) return;
       const text = document.getElementById("homePrompt").value.trim();
       if (!text) return showToast("请输入任务内容");
       if (!currentWorkspace) return showToast("请先选择一个本地工作空间文件夹");
@@ -2476,6 +2505,7 @@
       const accessMode = document.getElementById("accessModeSelect").value;
       const useLlm = execMode === "autonomous" || (health && health.model.api_key_configured);
 
+      isSubmitting = true;
       try {
         closePlusMenu();
         const res = await apiPost("/api/tasks", {
@@ -2490,6 +2520,8 @@
           stream: true,
         });
         document.getElementById("homePrompt").value = "";
+        document.getElementById("drawerRevTabs").innerHTML = "";
+        document.getElementById("followupQuickRow").innerHTML = "";
         pinnedFiles = [];
         renderPinnedChips();
         enterThreadView(res.task_id);
@@ -2499,17 +2531,21 @@
         await refreshTasks();
       } catch (e) {
         showToast("启动任务失败: " + e.message, 4500);
+      } finally {
+        isSubmitting = false;
       }
     }
 
     async function sendFollowup() {
-      if (!activeTaskId) return;
+      if (!activeTaskId || isSubmitting) return;
       const text = document.getElementById("followupPrompt").value.trim();
       if (!text) return showToast("请输入补充要求");
-      const execMode = document.getElementById("execModeSelect").value;
+      const intent = (activeHistory && activeHistory.task && activeHistory.task.constraints && activeHistory.task.constraints.intent) || "";
+      const execMode = intent === "delivery_review" ? "pipeline" : document.getElementById("execModeSelect").value;
       const accessMode = document.getElementById("accessModeSelect").value;
       const useLlm = execMode === "autonomous" || (health && health.model.api_key_configured);
 
+      isSubmitting = true;
       try {
         closePlusMenu();
         const res = await apiPost(`/api/tasks/${encodeURIComponent(activeTaskId)}/revise`, {
@@ -2532,6 +2568,8 @@
         await refreshTasks();
       } catch (e) {
         showToast("提交修订失败: " + e.message, 4500);
+      } finally {
+        isSubmitting = false;
       }
     }
 
@@ -2546,6 +2584,7 @@
           apiGet(`/api/tasks/${encodeURIComponent(taskId)}`),
           apiGet(`/api/tasks/${encodeURIComponent(taskId)}/trace`),
         ]);
+        if (activeTaskId !== taskId) return;
         activeHistory = hist;
         currentWorkspace = hist.task.source_root;
         workspaceFiles = hist.source_files || [];
@@ -2557,7 +2596,8 @@
           for (const ev of trace.events) handleStreamEvent(ev);
           if (trace.is_running) {
             streamState.isLive = true;
-            connectEventStream(taskId, trace.events.length);
+            const nextCursor = typeof trace.next_cursor === "number" ? trace.next_cursor : trace.events.length;
+            connectEventStream(taskId, nextCursor);
           }
         } else {
           // Legacy task created before trace bus: synthesize clean summary cards from SQLite revisions
@@ -2565,6 +2605,7 @@
             handleStreamEvent({ type: "USER_MESSAGE", data: { revision: r.revision, text: r.user_text } });
             if (r.effect && r.effect.target_ref) {
               const art = await apiGet(`/api/tasks/${encodeURIComponent(taskId)}/revisions/${r.revision}/artifacts`);
+              if (activeTaskId !== taskId) return;
               handleStreamEvent({
                 type: "VERIFIED_PUBLISHED",
                 data: {
@@ -2586,22 +2627,28 @@
             ? ["包里只放验收单，其他不变。", "这次有验收单就算齐套。"]
             : ["再帮我生成一份 Markdown 核查要点", "把刚才的文档再精简优化一版"];
         document.getElementById("followupQuickRow").innerHTML = qChips
-          .map((c) => `<button class="btn" style="padding:3px 9px;font-size:11px" onclick="document.getElementById('followupPrompt').value='${esc(c)}'">${esc(c)}</button>`)
+          .map((c) => `<button class="btn" style="padding:3px 9px;font-size:11px" onclick="document.getElementById('followupPrompt').value='${escJs(c)}'">${esc(c)}</button>`)
           .join("");
 
         await inspectRev(selectedRev, false);
         renderSidebar();
       } catch (e) {
-        showToast("加载任务失败: " + e.message);
+        if (activeTaskId === taskId) showToast("加载任务失败: " + e.message);
       }
     }
 
     async function inspectRev(rev, openDrawerToo = true) {
       if (!activeTaskId) return;
+      const reqTaskId = activeTaskId;
       selectedRev = rev;
       try {
-        activeHistory = await apiGet(`/api/tasks/${encodeURIComponent(activeTaskId)}`);
-        activeArtifacts = await apiGet(`/api/tasks/${encodeURIComponent(activeTaskId)}/revisions/${rev}/artifacts`);
+        const [hist, art] = await Promise.all([
+          apiGet(`/api/tasks/${encodeURIComponent(reqTaskId)}`),
+          apiGet(`/api/tasks/${encodeURIComponent(reqTaskId)}/revisions/${rev}/artifacts`),
+        ]);
+        if (activeTaskId !== reqTaskId) return;
+        activeHistory = hist;
+        activeArtifacts = art;
         document.getElementById("drawerRevTabs").innerHTML = activeHistory.revisions
           .map(
             (r) =>
@@ -2629,7 +2676,7 @@
           ${workspaceFiles
             .map(
               (f) => `
-            <div class="file-row clickable" onclick="insertFileName('${esc(f.name || f.rel_path)}')">
+            <div class="file-row clickable" onclick="insertFileName('${escJs(f.name || f.rel_path)}')">
               <span style="font-family:var(--mono);word-break:break-all">${f.ext === ".docx" ? "📝" : f.ext === ".xlsx" ? "📊" : f.ext === ".pdf" ? "📕" : "📄"} ${esc(f.rel_path)}</span>
               <span class="pill pill-muted">${(f.size_bytes / 1024).toFixed(1)}K</span>
             </div>`
@@ -2655,9 +2702,9 @@
             <div class="file-row">
               <span style="font-family:var(--mono);word-break:break-all">${ic} ${esc(f.name)}</span>
               <div style="display:flex;gap:4px">
-                ${hasPreview ? `<button class="btn" style="padding:2px 7px;font-size:11px;border-color:var(--accent);color:var(--accent)" onclick="previewArtifactFile('${esc(f.name)}')">预览</button>` : ""}
-                ${canOpenLocal ? `<button class="btn" style="padding:2px 7px;font-size:11px" onclick="openLocal('${esc(f.name)}', ${selectedRev})">打开</button>` : ""}
-                <button class="btn" style="padding:2px 7px;font-size:11px" onclick="downloadDeliverable('${esc(f.name)}', ${selectedRev})">下载</button>
+                ${hasPreview ? `<button class="btn" style="padding:2px 7px;font-size:11px;border-color:var(--accent);color:var(--accent)" onclick="previewArtifactFile('${escJs(f.name)}')">预览</button>` : ""}
+                ${canOpenLocal ? `<button class="btn" style="padding:2px 7px;font-size:11px" onclick="openLocal('${escJs(f.name)}', ${selectedRev})">打开</button>` : ""}
+                <button class="btn" style="padding:2px 7px;font-size:11px" onclick="downloadDeliverable('${escJs(f.name)}', ${selectedRev})">下载</button>
               </div>
             </div>`;
           })
@@ -2665,8 +2712,8 @@
         body.innerHTML = `
           <div style="margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap">
             <button class="btn" onclick="openLocal('folder', ${selectedRev})">📂 打开交付文件夹</button>
-            ${(activeArtifacts.docx_files || []).length ? `<button class="btn btn-green" onclick="exportToWorkspace('${esc(activeArtifacts.docx_files[0])}', ${selectedRev})">📥 导出 .docx 回工作空间</button>` : ""}
-            ${(activeArtifacts.pptx_files || []).length ? `<button class="btn btn-accent" onclick="openLocal('${esc(activeArtifacts.pptx_files[0])}', ${selectedRev})">📽 打开 PPT</button>` : ""}
+            ${(activeArtifacts.docx_files || []).length ? `<button class="btn btn-green" onclick="exportToWorkspace('${escJs(activeArtifacts.docx_files[0])}', ${selectedRev})">📥 导出 .docx 回工作空间</button>` : ""}
+            ${(activeArtifacts.pptx_files || []).length ? `<button class="btn btn-accent" onclick="openLocal('${escJs(activeArtifacts.pptx_files[0])}', ${selectedRev})">📽 打开 PPT</button>` : ""}
           </div>
           ${filesHtml}
           <div id="artifactInlinePreview"></div>
@@ -2689,7 +2736,7 @@
           <div class="tab-row">${names
             .map(
               (n) =>
-                `<button class="tab-btn ${n === activeSheet ? "active" : ""}" onclick="activeSheet='${esc(n)}';renderDrawer()">${esc(n)} (${sheets[n].rows.length})</button>`
+                `<button class="tab-btn ${n === activeSheet ? "active" : ""}" onclick="activeSheet='${escJs(n)}';renderDrawer()">${esc(n)} (${sheets[n].rows.length})</button>`
             )
             .join("")}</div>
           <div class="table-wrap"><table>
@@ -2750,6 +2797,7 @@
         });
         showToast("已提交裁决，模型正在继续执行…");
         if (res.stream_url) {
+          streamState.isLive = true;
           const afterMatch = res.stream_url.match(/after=(\d+)/);
           const afterSeq = afterMatch ? parseInt(afterMatch[1], 10) : 0;
           connectEventStream(activeTaskId, afterSeq);
@@ -2799,7 +2847,7 @@
           ? data.dirs
               .map(
                 (d) =>
-                  `<div class="dir-row" onclick="loadDirList('${esc(d.path.replace(/\\/g, "\\\\"))}')">📁 ${esc(d.name)}</div>`
+                  `<div class="dir-row" onclick="loadDirList('${escJs(d.path)}')">📁 ${esc(d.name)}</div>`
               )
               .join("")
           : `<div style="color:var(--text-muted);padding:16px;text-align:center">无子文件夹（含 ${data.file_count || 0} 个文件）</div>`;
@@ -2873,14 +2921,14 @@
                 <span class="pill ${srcCls}" style="margin-left:6px">${srcLabel}</span>
               </div>
               <div style="display:flex;gap:6px;align-items:center">
-                <button class="btn" style="padding:2px 8px;font-size:11px" onclick="toggleSkill('${esc(s.name)}', ${!s.enabled})">${s.enabled ? "✅ 已启用（停用）" : "○ 已停用（启用）"}</button>
-                ${s.origin_url ? `<button class="btn" style="padding:2px 8px;font-size:11px" onclick="importGithubSkillUrl('${esc(s.origin_url)}', '${esc(s.name)}')">↻ 更新</button>` : ""}
-                ${isRemovable ? `<button class="btn" style="padding:2px 8px;font-size:11px;color:var(--red)" onclick="deleteSkill('${esc(s.name)}')">删除</button>` : ""}
+                <button class="btn" style="padding:2px 8px;font-size:11px" onclick="toggleSkill('${escJs(s.name)}', ${!s.enabled})">${s.enabled ? "✅ 已启用（停用）" : "○ 已停用（启用）"}</button>
+                ${s.origin_url ? `<button class="btn" style="padding:2px 8px;font-size:11px" onclick="importGithubSkillUrl('${escJs(s.origin_url)}', '${escJs(s.name)}')">↻ 更新</button>` : ""}
+                ${isRemovable ? `<button class="btn" style="padding:2px 8px;font-size:11px;color:var(--red)" onclick="deleteSkill('${escJs(s.name)}')">删除</button>` : ""}
               </div>
             </div>
             <div style="font-size:12px;color:var(--text-secondary);margin-bottom:4px">${esc(s.description)}</div>
             ${(s.triggers || []).length ? `<div style="font-size:11px;color:var(--text-muted)">触发词：${esc(s.triggers.join(" / "))}</div>` : ""}
-            ${s.origin_url ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;word-break:break-all">来源：<a href="${esc(s.origin_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">${esc(s.origin_url)}</a></div>` : ""}
+            ${s.origin_url ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;word-break:break-all">来源：<a href="${safeHref(s.origin_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">${esc(s.origin_url)}</a></div>` : ""}
           </div>`;
         })
         .join("");
@@ -2898,7 +2946,7 @@
                   (c) => `
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;padding:4px 6px;border-radius:6px;background:var(--bg-surface)">
                     <span style="font-family:var(--mono)">${esc(c.name)} <span style="color:var(--text-muted)">(${esc(c.path)})</span></span>
-                    <button class="btn btn-green" style="padding:2px 8px;font-size:11px" onclick="importGithubSkillUrl('${esc(c.url)}')">导入</button>
+                    <button class="btn btn-green" style="padding:2px 8px;font-size:11px" onclick="importGithubSkillUrl('${escJs(c.url)}')">导入</button>
                   </div>`
                 )
                 .join("")}
@@ -3025,10 +3073,10 @@
                     <span class="pill ${s.require_confirm ? "pill-ok" : "pill-muted"}" style="margin-left:4px">${s.require_confirm ? "🛡 需确认" : "自动放行"}</span>
                   </div>
                   <div style="display:flex;gap:5px;flex-wrap:wrap">
-                    <button class="btn btn-accent" style="padding:2px 8px;font-size:11px" onclick="discoverMcpTools('${esc(s.id)}', this)">🔍 探测工具</button>
-                    <button class="btn" style="padding:2px 8px;font-size:11px" onclick="toggleMcpConfirm('${esc(s.id)}', ${!s.require_confirm})">${s.require_confirm ? "取消确认" : "开启确认"}</button>
-                    <button class="btn" style="padding:2px 8px;font-size:11px" onclick="toggleMcpServer('${esc(s.id)}', ${!s.enabled})">${s.enabled ? "✅ 启用中" : "○ 已停用"}</button>
-                    <button class="btn" style="padding:2px 8px;font-size:11px;color:var(--red)" onclick="deleteMcpServer('${esc(s.id)}')">删除</button>
+                    <button class="btn btn-accent" style="padding:2px 8px;font-size:11px" onclick="discoverMcpTools('${escJs(s.id)}', this)">🔍 探测工具</button>
+                    <button class="btn" style="padding:2px 8px;font-size:11px" onclick="toggleMcpConfirm('${escJs(s.id)}', ${!s.require_confirm})">${s.require_confirm ? "取消确认" : "开启确认"}</button>
+                    <button class="btn" style="padding:2px 8px;font-size:11px" onclick="toggleMcpServer('${escJs(s.id)}', ${!s.enabled})">${s.enabled ? "✅ 启用中" : "○ 已停用"}</button>
+                    <button class="btn" style="padding:2px 8px;font-size:11px;color:var(--red)" onclick="deleteMcpServer('${escJs(s.id)}')">删除</button>
                   </div>
                 </div>
                 <div style="font-size:11.5px;color:var(--text-secondary);font-family:var(--mono);word-break:break-all">${esc(ep)}</div>
@@ -3196,7 +3244,7 @@
                   </div>
                   <div style="font-size:12.5px;color:var(--text-secondary);word-break:break-all">${esc(m.value)}</div>
                 </div>
-                <button class="btn" style="padding:2px 8px;font-size:11px;color:var(--red)" onclick="deleteMemoryItem('${esc(m.id)}')">删除</button>
+                <button class="btn" style="padding:2px 8px;font-size:11px;color:var(--red)" onclick="deleteMemoryItem('${escJs(m.id)}')">删除</button>
               </div>`
             )
             .join("")

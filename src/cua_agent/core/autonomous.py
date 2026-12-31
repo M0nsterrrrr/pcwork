@@ -53,9 +53,9 @@ from cua_agent.core.contracts import (
 )
 from cua_agent.core.memory import UserMemoryStore
 from cua_agent.core.skills import SkillRegistry
-from cua_agent.delivery.publish import SafePublisher
+from cua_agent.delivery.publish import PublishError, SafePublisher
 from cua_agent.delivery.stage import sha256_file
-from cua_agent.storage.repo import TaskRepository
+from cua_agent.storage.repo import StaleEpochError, TaskRepository
 from cua_agent.tools.docx_style import transfer_docx_format
 from cua_agent.tools.files import (
     AuthorizedRoot,
@@ -360,25 +360,30 @@ def _create_prewrite_backup(
 
 def restore_backup(backup_root: Path, backup_id: str) -> dict[str, Any]:
     """Restore a file from a pre-write backup created by `_create_prewrite_backup`."""
-    clean_id = Path(str(backup_id or "")).name
-    if not clean_id or "/" in clean_id or "\\" in clean_id or ".." in clean_id:
+    raw_id = str(backup_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", raw_id):
         raise ValueError(f"非法 backup_id：{backup_id!r}")
-    meta_file = backup_root / f"{clean_id}.meta.json"
-    if not meta_file.exists():
-        raise FileNotFoundError(f"未找到备份记录：{clean_id}")
+    meta_file = (backup_root / f"{raw_id}.meta.json").resolve()
+    if meta_file.parent != backup_root.resolve() or not meta_file.exists():
+        raise FileNotFoundError(f"未找到备份记录：{raw_id}")
     meta = json.loads(meta_file.read_text(encoding="utf-8"))
     bak_path = Path(meta["backup_path"])
     orig_path = Path(meta["original_path"])
     if not bak_path.exists():
         raise FileNotFoundError(f"备份实体文件缺失：{bak_path}")
+    # Verify backup SHA-256 BEFORE overwriting the live file!
+    expected_sha = meta.get("sha256")
+    actual_bak_sha = sha256_file(bak_path)
+    if expected_sha and actual_bak_sha != expected_sha:
+        raise ValueError(f"备份文件 SHA-256 校验失败，已中止回滚以避免覆盖损坏数据：{raw_id}")
     orig_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(bak_path, orig_path)
     restored_sha = sha256_file(orig_path)
     return {
         "restored": True,
-        "backup_id": clean_id,
+        "backup_id": raw_id,
         "restored_path": str(orig_path),
-        "sha256_verified": restored_sha == meta.get("sha256"),
+        "sha256_verified": restored_sha == expected_sha,
         "sha256": restored_sha,
     }
 
@@ -867,8 +872,10 @@ class AutonomousToolbox:
                     res = web_fetch(target, max_chars=max_chars_per_target)
                     if res.get("status") != "OK":
                         return {"target": target, "kind": "url", "ok": False, "error": res.get("message", "抓取失败")}
-                    if res.get("url") and str(res["url"]) not in self.fetched_urls:
-                        self.fetched_urls.append(str(res["url"]))
+                    if res.get("url"):
+                        with self._snap_lock:
+                            if str(res["url"]) not in self.fetched_urls:
+                                self.fetched_urls.append(str(res["url"]))
                     raw_txt = f"标题：{res.get('title', '')}\n正文：\n{res.get('text', '')}"
                     return {"target": target, "kind": "url", "ok": True, "raw_text": raw_txt[:max_chars_per_target]}
                 else:
@@ -1565,7 +1572,7 @@ class AutonomousToolbox:
                     },
                 ]
             )
-        if self._mcp_schemas:
+        if self._is_full_access() and self._mcp_schemas:
             schemas.extend(self._mcp_schemas)
         return schemas
 
@@ -1646,17 +1653,18 @@ class AutonomousToolbox:
                 return res
 
             if name == "obs_read":
-                obs_id = Path(str(args.get("obs_id") or "")).name
+                raw_obs_id = str(args.get("obs_id") or "").strip()
                 max_c = min(max(int(args.get("max_chars") or 12000), 500), 40000)
-                if not obs_id or "/" in obs_id or "\\" in obs_id or ".." in obs_id:
-                    return {"status": "ERROR", "message": f"非法 obs_id：{obs_id!r}"}
-                obs_path = self.obs_scratch_dir / (obs_id if obs_id.endswith(".json") else f"{obs_id}.json")
-                if not obs_path.exists():
-                    return {"status": "ERROR", "message": f"未找到历史观测缓存：{obs_id}"}
+                if not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", raw_obs_id) or ".." in raw_obs_id:
+                    return {"status": "ERROR", "message": f"非法 obs_id：{raw_obs_id!r}"}
+                obs_fname = raw_obs_id if raw_obs_id.endswith(".json") else f"{raw_obs_id}.json"
+                obs_path = (self.obs_scratch_dir / obs_fname).resolve()
+                if obs_path.parent != self.obs_scratch_dir.resolve() or not obs_path.exists():
+                    return {"status": "ERROR", "message": f"未找到历史观测缓存：{raw_obs_id}"}
                 raw_txt = obs_path.read_text(encoding="utf-8", errors="ignore")
                 return {
                     "status": "OK",
-                    "obs_id": obs_id,
+                    "obs_id": raw_obs_id,
                     "total_chars": len(raw_txt),
                     "truncated": len(raw_txt) > max_c,
                     "content": raw_txt[:max_c],
@@ -1720,6 +1728,8 @@ class AutonomousToolbox:
                     if norm_rel.lower().endswith(".csv")
                     else inspect_workbook(snap, norm_rel, sheet_name=args.get("sheet_name"))
                 )
+                if parsed.get("status") not in (None, "OK"):
+                    return parsed
                 records = parsed.get("records", [])
                 if records:
                     norm_rows = []
@@ -1859,6 +1869,15 @@ class AutonomousToolbox:
                 target = Path(str(args["target_path"])).expanduser().resolve()
                 overwrite = bool(args.get("overwrite", False))
                 staged_fn = args.get("staged_filename")
+                if target.exists() and target.is_dir():
+                    return {"status": "ERROR", "message": f"目标路径是目录，不能作为文件写入：{target}"}
+                if not staged_fn and "content" not in args:
+                    return {"status": "ERROR", "message": "必须提供 content 或 staged_filename 之一。"}
+                if target.exists() and not overwrite and self._is_turbo_active():
+                    return {
+                        "status": "ERROR",
+                        "message": f"目标文件已存在且 overwrite=False（极速模式禁止隐式覆盖，请显式传 overwrite=True）：{target}",
+                    }
                 staged_src = (self.stage_dir / Path(str(staged_fn)).name) if staged_fn else None
                 if staged_fn and (staged_src is None or not staged_src.exists()):
                     return {"status": "ERROR", "message": f"暂存文件不存在：{staged_fn}"}
@@ -1947,20 +1966,29 @@ class AutonomousToolbox:
                 dst = Path(str(args["target_path"])).expanduser().resolve() if args.get("target_path") else None
                 if not src.exists():
                     return {"status": "ERROR", "message": f"源文件不存在：{src}"}
-                will_backup = src.is_file() and action in ("delete", "move")
+                if action in ("move", "copy") and dst is None:
+                    return {"status": "ERROR", "message": f"执行 {action} 时必须提供 target_path。"}
+                if action == "delete" and src.is_dir():
+                    return {
+                        "status": "ERROR",
+                        "message": f"为防止误删整个目录且无法单文件回滚，local_move_or_delete 不直接删除非空目录：{src}（如需删除目录请使用带审批的 local_shell_exec）",
+                    }
+                will_backup_src = src.is_file() and action in ("delete", "move")
+                will_backup_dst = bool(dst is not None and dst.exists() and dst.is_file() and action in ("move", "copy"))
+                will_backup = will_backup_src or will_backup_dst
                 sha_before = sha256_file(src) if src.is_file() else None
                 summary = (
                     f"【高危删除】即将删除本机文件（删除前将自动备份原件可一键回滚）：{src}"
                     if action == "delete"
-                    else f"即将将本机文件 {src} {action} 到 {dst}"
+                    else f"即将将本机文件 {src} {action} 到 {dst}" + ("（目标已存在，覆盖前自动备份）" if will_backup_dst else "")
                 )
                 ok, msg, confirm_id = self._require_sensitive_confirmation(
                     action_type=f"LOCAL_{action.upper()}",
                     summary=summary,
                     purpose=str(args.get("purpose") or "").strip() or (f"删除本地文件 {src.name}" if action == "delete" else f"将 {src.name} {action} 到 {dst.name if dst else ''}"),
                     op_kind="删除本地文件" if action == "delete" else f"文件 {action} 操作",
-                    impact_tags=["🗑 删除文件", "🛡 自动备份"] if action == "delete" else ["📂 移动/复制文件"],
-                    detected_behaviors=[f"源路径：{src}", f"目标路径：{dst or '(永久删除，已自动备份)'}"],
+                    impact_tags=["🗑 删除文件", "🛡 自动备份"] if action == "delete" else (["📂 覆盖移动/复制", "🛡 自动备份"] if will_backup_dst else ["📂 移动/复制文件"]),
+                    detected_behaviors=[f"源路径：{src}", f"目标路径：{dst or '(删除，已自动备份原件)'}"],
                     preview_is_code=False,
                     source_path=str(src),
                     target_path=str(dst) if dst else str(src),
@@ -1978,7 +2006,7 @@ class AutonomousToolbox:
                         self.backup_dir,
                         task_id=self.task_id,
                         revision=self.revision,
-                        original=src,
+                        original=dst if will_backup_dst and dst is not None else src,
                         action_type=f"LOCAL_{action.upper()}",
                     )
                     if will_backup
@@ -1991,15 +2019,12 @@ class AutonomousToolbox:
                         {
                             "confirm_id": confirm_id,
                             "backup_id": backup_meta["backup_id"],
-                            "original_path": str(src),
-                            "sha256_before": sha_before,
+                            "original_path": backup_meta["original_path"],
+                            "sha256_before": backup_meta["sha256"],
                         },
                     )
                 if action == "delete":
-                    if src.is_dir():
-                        shutil.rmtree(src)
-                    else:
-                        src.unlink()
+                    src.unlink()
                     return {
                         "status": "OK",
                         "approved_by_user": True,
@@ -2012,6 +2037,8 @@ class AutonomousToolbox:
                     shutil.copy2(src, dst)
                 else:
                     shutil.move(str(src), str(dst))
+                if str(dst) not in self.local_written_paths:
+                    self.local_written_paths.append(str(dst))
                 return {
                     "status": "OK",
                     "approved_by_user": True,
@@ -2100,7 +2127,7 @@ class AutonomousToolbox:
                 )
                 if not ok:
                     return {"status": "DENIED_BY_USER", "message": msg}
-                exec_dir = self.stage_dir / "_exec"
+                exec_dir = self.snapshot_dir / "_exec"
                 exec_dir.mkdir(parents=True, exist_ok=True)
                 script_file = exec_dir / f"py_{uuid.uuid4().hex[:8]}.py"
                 script_file.write_text(code, encoding="utf-8")
@@ -2162,6 +2189,12 @@ class AutonomousToolbox:
                 return {"status": "OK", "approved_by_user": True, "mode": "imported", "imported": [entry.public_view()]}
 
             if name in self._mcp_routing and self.mcp_registry is not None:
+                if not self._is_full_access():
+                    return {
+                        "status": "ERROR",
+                        "code": ErrorCode.ACCESS_DENIED.value,
+                        "message": "严格工作空间只读模式禁止调用外部 MCP 工具。",
+                    }
                 route = self._mcp_routing[name]
                 if route.get("require_confirm", True):
                     ok, msg, _ = self._require_sensitive_confirmation(
@@ -2621,11 +2654,28 @@ class AutonomousWorkspaceAgent:
                             "preview": out_json[:800],
                         },
                     )
+                    if len(out_json) > 28000:
+                        obs_scratch_dir.mkdir(parents=True, exist_ok=True)
+                        raw_obs_id = f"obs_raw_{step_counter}_{uuid.uuid4().hex[:6]}"
+                        (obs_scratch_dir / f"{raw_obs_id}.json").write_text(out_json, encoding="utf-8")
+                        tool_msg_content = json.dumps(
+                            {
+                                "status": status_val,
+                                "truncated": True,
+                                "obs_id": raw_obs_id,
+                                "original_chars": len(out_json),
+                                "preview": out_json[:24000],
+                                "hint": f"输出超长已外置保存，如需完整内容请调用 obs_read('{raw_obs_id}')",
+                            },
+                            ensure_ascii=False,
+                        )
+                    else:
+                        tool_msg_content = out_json
                     history.append(
                         {
                             "role": "tool",
                             "tool_call_id": tc.call_id,
-                            "content": out_json[:28000],
+                            "content": tool_msg_content,
                         }
                     )
                     if toolbox.pending_question is not None:
@@ -2749,7 +2799,10 @@ class AutonomousWorkspaceAgent:
                 },
             )
 
-            accessed = sorted(toolbox.accessed_workspace_rels)
+            accessed = sorted(
+                rel for rel in toolbox.accessed_workspace_rels
+                if (source_root.root_path / rel).exists() and (source_root.root_path / rel).is_file()
+            )
             final_snap_id = f"snap-{task_id}-r{rev}-final-{uuid.uuid4().hex[:5]}"
             final_snap_dir = self.work_dir / "snapshots" / task_id / final_snap_id
             final_snap = self.snapshot_mgr.create_snapshot(
@@ -2897,10 +2950,26 @@ class AutonomousWorkspaceAgent:
             }
             emit("VERIFIED_PUBLISHED", result)
             return result
+        except StaleEpochError:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            raise
+        except PublishError as exc:
+            # Preserve stage_dir on PublishError so SafePublisher.reconcile_effect can prove NOT_APPLIED vs VERIFIED!
+            try:
+                self.repo.update_revision_state(
+                    task_id=task_id, revision=rev, epoch=epoch, state=TaskState.MANUAL_REVIEW
+                )
+            except Exception:
+                pass
+            emit("TASK_ERROR", {"error": f"发布对账异常（暂存区已保留供对账恢复）：{exc}"})
+            raise
         except Exception as exc:
-            self.repo.update_revision_state(
-                task_id=task_id, revision=rev, epoch=epoch, state=TaskState.FAILED
-            )
+            try:
+                self.repo.update_revision_state(
+                    task_id=task_id, revision=rev, epoch=epoch, state=TaskState.FAILED
+                )
+            except Exception:
+                pass
             shutil.rmtree(stage_dir, ignore_errors=True)
             emit("TASK_ERROR", {"error": str(exc)})
             raise
