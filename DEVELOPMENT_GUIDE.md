@@ -34,7 +34,7 @@
 | **Phase 5 (P2)：吸收 OpenWork 生态连接能力** | `d1b7f4f` | 新增 **GitHub `SKILL.md` 一键导入/仓库目录扫描**、**零依赖 `stdio`/`HTTP` MCP 工具总线**（兼容 `mcpServers` JSON）、**NOCA 审批的本机 PowerShell / Python 执行（带超时进程树回收）**、修复自主模式 `ask_user` 裁决后 `/answer` 流式续跑。 | 打通社区技能与外部 MCP 生态，补齐本机脚本/排障执行能力。 |
 | **Phase 6 (UX)：全流程对话体验打磨** | `117089f` / `1e5ac40` | 实现**思考过程默认折叠、输出正文自动收起并置顶计时**；实装输入框 `+` 级联技能/文件/MCP 菜单与 `pinned_skills` 预加载；重构审批卡片为**白话目的 + 行为标签 + 折叠源码**；新增「🔒 请求审查 / ⚡ 极速 / 🛡 严格只读」弹窗与中途切极速；将审批卡片归入折叠时间线并自动压缩为单行，确保最终回答始终清晰可见。 | 解决高危卡片刷屏遮挡最终回复、用户看不懂原始命令 Diff 只能盲点批准的体验痛点。 |
 | **Phase 7 (Audit)：全库安全与逻辑审计加固** | `d3de9e6` | 由 3 个专项维度完成全代码库审计并修复 20+ 项 P0/P1 缺陷（详见第 6 节），新增 10 项审计回归测试。 | 消除路径删除、SSRF、子进程密钥泄漏、取消死锁、XSS、重启断流等上线隐患。 |
-| **Phase 8 (Convergence & Eval)：架构收敛 + 真实模型 3 份硬核评测** | 当前版本 | 落地 `UnifiedTaskRuntime` 统一双引擎门面（共享 SQLite `artifacts`/`step_runs`、`IndependentVerifier` 与 `SafePublisher`）；补齐真实 LLM 约束解析/补丁/SQL 自修复算法层与 TF-IDF 显著性上下文摘要；完成真实 `qwen4-max` 25 场景、5 场景上下文消融及失败归因挽回 3 份评测报表（详见 [EVAL_REPORT.md](EVAL_REPORT.md)），全量 **67/67** 单测通过。 | 彻底消除“双引擎割裂”与“规则代替模型评测”隐患，产出可复现的简历级量化数据。 |
+| **Phase 8 (Convergence & Eval)：底座收敛 + 真实模型 3 份硬核评测** | 当前版本 | 落地 `UnifiedTaskRuntime`（共享 SQLite 7 表 `artifacts`/`step_runs`、`IndependentVerifier` 与 `SafePublisher` 的双路径路由架构）；补齐真实 LLM 约束解析/补丁/SQL 自修复算法层与 TF-IDF 显著性上下文摘要；完成真实 `qwen4-max` 25 场景（含 C15–C18 全额补丁 Token 核算）、5 场景上下文消融（标定长/短任务适用边界）及失败归因挽回 3 份评测报表（详见 [EVAL_REPORT.md](EVAL_REPORT.md)），全量 **67/67** 单测通过。 | 彻底消除“底层状态/核验割裂”与“统计口径漏洞”，产出经得起算法与系统深挖的简历量化数据。 |
 
 ---
 
