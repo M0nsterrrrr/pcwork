@@ -36,6 +36,11 @@ from cua_agent.tools.files import AuthorizedRoot, SnapshotManager, SnapshotManif
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@")
 _LEAK_RE = re.compile(r"[A-Za-z]:[\\/]|/(?:Users|home)/[^/\s]+/|\bsk-[A-Za-z0-9_-]{16,}\b")
+_SECRET_LEAK_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b|\bghp_[A-Za-z0-9]{20,}\b|\bAKIA[0-9A-Z]{16}\b")
+_DANGEROUS_EXCEL_FN_RE = re.compile(
+    r"\b(WEBSERVICE|HYPERLINK|RTD|FILTERXML|CALL|REGISTER\.ID|EXEC|CMD)\s*\(",
+    re.IGNORECASE,
+)
 
 
 def _sha256_file(path: Path) -> str:
@@ -293,4 +298,123 @@ class IndependentVerifier:
                 "eligibility": [d.value for d in expected_eligibility],
                 "include_types": [d.value for d in expected_include_types],
             },
+        )
+
+    def verify_generic_staged(
+        self,
+        *,
+        stage_dir: Path,
+        expected_revision: int,
+        completed_normally: bool = True,
+        check_secret_leaks: bool = True,
+    ) -> VerificationReport:
+        """Unified runtime verifier for open-ended autonomous deliverables before SafePublisher."""
+        manifest_path = stage_dir / MANIFEST_FILENAME
+        if not manifest_path.exists():
+            return VerificationReport(
+                status="FAIL",
+                requirement="MANIFEST_PRESENT",
+                missing=[MANIFEST_FILENAME],
+                affected_steps=["S_VERIFY"],
+                publish_allowed=False,
+            )
+
+        manifest_raw = manifest_path.read_text(encoding="utf-8")
+        if check_secret_leaks and _SECRET_LEAK_RE.search(manifest_raw):
+            return VerificationReport(
+                status="FAIL",
+                requirement="NO_SECRET_LEAK",
+                affected_steps=["S_VERIFY"],
+                publish_allowed=False,
+                details={"file": MANIFEST_FILENAME},
+            )
+        try:
+            manifest = DeliveryManifest.model_validate(json.loads(manifest_raw))
+        except (json.JSONDecodeError, ValidationError) as exc:
+            return VerificationReport(
+                status="FAIL",
+                requirement="MANIFEST_SCHEMA_VALID",
+                affected_steps=["S_VERIFY"],
+                publish_allowed=False,
+                details={"error": str(exc)},
+            )
+
+        if manifest.revision != expected_revision:
+            return VerificationReport(
+                status="FAIL",
+                requirement="MANIFEST_REVISION_MATCH",
+                affected_steps=["S_VERIFY"],
+                publish_allowed=False,
+                details={"expected": expected_revision, "actual": manifest.revision},
+            )
+
+        # Verify every declared deliverable file exists, matches SHA-256, and passes format/safety checks
+        for entry in manifest.files:
+            fpath = stage_dir / entry.name
+            if not fpath.exists() or _sha256_file(fpath) != entry.digest:
+                return VerificationReport(
+                    status="FAIL",
+                    requirement="MANIFEST_FILE_DIGEST_MATCH",
+                    affected_steps=["S_VERIFY"],
+                    publish_allowed=False,
+                    details={"file": entry.name},
+                )
+            ext = fpath.suffix.lower()
+            if ext in (".md", ".txt", ".json", ".yaml", ".yml", ".csv", ".cfg", ".ini") and check_secret_leaks:
+                txt = fpath.read_text(encoding="utf-8", errors="ignore")
+                if _SECRET_LEAK_RE.search(txt):
+                    return VerificationReport(
+                        status="FAIL",
+                        requirement="NO_SECRET_LEAK",
+                        affected_steps=["S_VERIFY"],
+                        publish_allowed=False,
+                        details={"file": entry.name},
+                    )
+            if ext == ".xlsx":
+                try:
+                    wb = openpyxl.load_workbook(fpath, data_only=False)
+                    for sname in wb.sheetnames:
+                        ws = wb[sname]
+                        for r in range(1, ws.max_row + 1):
+                            for c in range(1, ws.max_column + 1):
+                                cell = ws.cell(row=r, column=c)
+                                val = cell.value
+                                if cell.data_type == "f" and isinstance(val, str):
+                                    if _DANGEROUS_EXCEL_FN_RE.search(val) or "|" in val:
+                                        wb.close()
+                                        return VerificationReport(
+                                            status="FAIL",
+                                            requirement="XLSX_NO_DANGEROUS_FORMULA",
+                                            affected_steps=["S_VERIFY"],
+                                            publish_allowed=False,
+                                            details={"file": entry.name, "sheet": sname, "row": r, "col": c},
+                                        )
+                                elif isinstance(val, str) and val and (
+                                    val[0] in ("\t", "\r", "\n") or val.lstrip(" \t\r\n").startswith(_FORMULA_PREFIXES)
+                                ):
+                                    wb.close()
+                                    return VerificationReport(
+                                        status="FAIL",
+                                        requirement="XLSX_NO_UNESCAPED_FORMULA_TEXT",
+                                        affected_steps=["S_VERIFY"],
+                                        publish_allowed=False,
+                                        details={"file": entry.name, "sheet": sname, "row": r, "col": c},
+                                    )
+                    wb.close()
+                except Exception as exc:
+                    return VerificationReport(
+                        status="FAIL",
+                        requirement="XLSX_VALID_OOXML",
+                        affected_steps=["S_VERIFY"],
+                        publish_allowed=False,
+                        details={"file": entry.name, "error": str(exc)},
+                    )
+
+        return VerificationReport(
+            status="PASS",
+            requirement="AUTONOMOUS_AGENT_VERIFIED" if completed_normally else "AUTONOMOUS_PARTIAL_SYNTHESIS",
+            expected_count=len(manifest.files),
+            actual_count=len(manifest.files),
+            publish_allowed=True,
+            details={"verified_files": [e.name for e in manifest.files]},
         )

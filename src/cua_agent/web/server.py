@@ -41,6 +41,7 @@ from cua_agent.core.contracts import (
 from cua_agent.core.memory import UserMemoryStore
 from cua_agent.core.runtime import AgentRuntime
 from cua_agent.core.skills import SkillRegistry
+from cua_agent.core.unified_runtime import UnifiedTaskRuntime
 from cua_agent.tools.mcp_client import MCPRegistry
 from cua_agent.tools.office_edit import detect_external_office_clis, pptx_read
 from cua_agent.tools.query import ControlledQueryEngine
@@ -423,8 +424,6 @@ class WorkbenchState:
         self.project_root = project_root.resolve()
         self.session_token = secrets.token_urlsafe(24)
         self.runtime_lock = threading.Lock()
-        self._base_runtime = AgentRuntime(work_dir=self.work_dir, model=None, enable_cache=True)
-        self._run_metrics_cache: dict[tuple[str, int], dict[str, Any]] = {}
         self.events = TaskEventBus(self.work_dir / "traces")
         self.model_profiles = ModelProfileStore(work_dir=self.work_dir, project_root=self.project_root)
         self.skills = SkillRegistry(
@@ -433,6 +432,15 @@ class WorkbenchState:
         )
         self.memory = UserMemoryStore(work_dir=self.work_dir)
         self.mcp = MCPRegistry(work_dir=self.work_dir)
+        self.unified = UnifiedTaskRuntime(
+            work_dir=self.work_dir,
+            project_root=self.project_root,
+            skill_registry=self.skills,
+            memory_store=self.memory,
+            mcp_registry=self.mcp,
+        )
+        self._base_runtime = self.unified.build_dag_runtime(model=None, enable_cache=True)
+        self._run_metrics_cache: dict[tuple[str, int], dict[str, Any]] = {}
         self._confirm_lock = threading.Lock()
         self._confirm_gates: dict[str, tuple[str, threading.Event, dict[str, Any]]] = {}
         self._turbo_tasks: set[str] = set()
@@ -512,9 +520,7 @@ class WorkbenchState:
         if use_llm:
             cfg = self.model_profiles.get_active_config()
             model = OpenAICompatibleAdapter(cfg)
-        rt = AgentRuntime(work_dir=self.work_dir, model=model, enable_cache=enable_cache)
-        rt._snapshots = self._base_runtime._snapshots
-        return rt
+        return self.unified.build_dag_runtime(model=model, enable_cache=enable_cache)
 
     def record_run_metrics(self, task_id: str, revision: int, result_dict: dict[str, Any]) -> None:
         self._run_metrics_cache[(task_id, revision)] = result_dict
@@ -1160,51 +1166,27 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                                 state.events.publish(task_id, et, d)
 
                             try:
-                                if execution_mode == "autonomous" and use_llm:
-                                    cfg = state.model_profiles.get_active_config()
-                                    model = OpenAICompatibleAdapter(cfg)
-                                    agent = AutonomousWorkspaceAgent(
-                                        work_dir=state.work_dir,
-                                        model=model,
-                                        access_mode=access_mode,
-                                        confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
-                                        turbo_check=lambda tid=task_id: state.is_task_turbo(tid),
-                                        skill_registry=state.skills,
-                                        memory_store=state.memory,
-                                        mcp_registry=state.mcp,
-                                        project_root=state.project_root,
-                                    )
-                                    res_dict = agent.run_task(
-                                        task_id=task_id,
-                                        source_dir=source_dir,
-                                        output_root=output_root,
-                                        user_text=user_text,
-                                        emit=_emit,
-                                        is_revision=False,
-                                        pinned_skills=pinned_skills,
-                                        pinned_files=pinned_files,
-                                    )
-                                    state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
-                                else:
-                                    _emit(
-                                        "STATUS",
-                                        {"phase": "PIPELINE", "message": "正在以结构化 DAG + 血缘缓存模式执行任务…"},
-                                    )
-                                    rt = state.get_runtime(use_llm=use_llm, enable_cache=enable_cache)
-                                    res = rt.create_and_run(
-                                        task_id=task_id,
-                                        source_dir=source_dir,
-                                        output_root=output_root,
-                                        user_text=user_text,
-                                    )
-                                    res_dict = res.to_dict()
-                                    state.record_run_metrics(task_id, res.revision, res_dict)
-                                    if res.state.value == "WAITING_INPUT" and res.pending_question:
-                                        _emit("ASK_USER", {"question": res.pending_question})
-                                    elif res.state.value in ("SUCCEEDED", "PARTIAL"):
-                                        _emit("VERIFIED_PUBLISHED", res_dict)
-                                    else:
-                                        _emit("TASK_ERROR", {"error": res.error or f"任务结束状态：{res.state.value}"})
+                                model = (
+                                    OpenAICompatibleAdapter(state.model_profiles.get_active_config())
+                                    if use_llm
+                                    else None
+                                )
+                                res_dict = state.unified.run_task(
+                                    task_id=task_id,
+                                    source_dir=source_dir,
+                                    output_root=output_root,
+                                    user_text=user_text,
+                                    model=model,
+                                    requested_mode=execution_mode,
+                                    enable_cache=enable_cache,
+                                    access_mode=access_mode,
+                                    emit=_emit,
+                                    confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
+                                    turbo_check=lambda tid=task_id: state.is_task_turbo(tid),
+                                    pinned_skills=pinned_skills,
+                                    pinned_files=pinned_files,
+                                )
+                                state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
                             except Exception as exc:
                                 if not emitted_error:
                                     state.events.publish(task_id, "TASK_ERROR", {"error": str(exc)})
@@ -1286,52 +1268,26 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                                 state.events.publish(task_id, et, d)
 
                             try:
-                                intent = (task_meta.get("constraints") or {}).get("intent", "")
-                                if execution_mode == "autonomous" and use_llm and intent != "delivery_review":
-                                    cfg = state.model_profiles.get_active_config()
-                                    model = OpenAICompatibleAdapter(cfg)
-                                    agent = AutonomousWorkspaceAgent(
-                                        work_dir=state.work_dir,
-                                        model=model,
-                                        access_mode=access_mode,
-                                        confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
-                                        turbo_check=lambda tid=task_id: state.is_task_turbo(tid),
-                                        skill_registry=state.skills,
-                                        memory_store=state.memory,
-                                        mcp_registry=state.mcp,
-                                        project_root=state.project_root,
-                                    )
-                                    res_dict = agent.run_task(
-                                        task_id=task_id,
-                                        source_dir=Path(task_meta["source_root"]),
-                                        output_root=Path(task_meta["output_root"]),
-                                        user_text=new_text,
-                                        emit=_emit,
-                                        is_revision=True,
-                                        prior_context=f"上一轮用户指令：{task_meta['user_text']}",
-                                        pinned_skills=pinned_skills or list((task_meta.get("constraints") or {}).get("pinned_skills") or []),
-                                        pinned_files=pinned_files,
-                                    )
-                                    state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
-                                else:
-                                    _emit(
-                                        "STATUS",
-                                        {"phase": "PIPELINE", "message": "正在执行增量约束补丁与血缘复用…"},
-                                    )
-                                    rt = state.get_runtime(use_llm=use_llm, enable_cache=enable_cache)
-                                    res = rt.revise_and_run(
-                                        task_id=task_id,
-                                        new_instruction=new_text,
-                                        force_refresh_snapshot=refresh,
-                                    )
-                                    res_dict = res.to_dict()
-                                    state.record_run_metrics(task_id, res.revision, res_dict)
-                                    if res.state.value == "WAITING_INPUT" and res.pending_question:
-                                        _emit("ASK_USER", {"question": res.pending_question})
-                                    elif res.state.value in ("SUCCEEDED", "PARTIAL"):
-                                        _emit("VERIFIED_PUBLISHED", res_dict)
-                                    else:
-                                        _emit("TASK_ERROR", {"error": res.error or f"任务结束状态：{res.state.value}"})
+                                model = (
+                                    OpenAICompatibleAdapter(state.model_profiles.get_active_config())
+                                    if use_llm
+                                    else None
+                                )
+                                res_dict = state.unified.revise_task(
+                                    task_id=task_id,
+                                    new_instruction=new_text,
+                                    model=model,
+                                    requested_mode=execution_mode,
+                                    enable_cache=enable_cache,
+                                    force_refresh_snapshot=refresh,
+                                    access_mode=access_mode,
+                                    emit=_emit,
+                                    confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
+                                    turbo_check=lambda tid=task_id: state.is_task_turbo(tid),
+                                    pinned_skills=pinned_skills,
+                                    pinned_files=pinned_files,
+                                )
+                                state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
                             except Exception as exc:
                                 if not emitted_error:
                                     state.events.publish(task_id, "TASK_ERROR", {"error": str(exc)})
@@ -1419,26 +1375,17 @@ def _make_handler(state: WorkbenchState) -> type[BaseHTTPRequestHandler]:
                             try:
                                 cfg = state.model_profiles.get_active_config()
                                 model = OpenAICompatibleAdapter(cfg)
-                                agent = AutonomousWorkspaceAgent(
-                                    work_dir=state.work_dir,
+                                res_dict = state.unified.revise_task(
+                                    task_id=task_id,
+                                    new_instruction=answer_text,
                                     model=model,
+                                    requested_mode="autonomous_react",
                                     access_mode=access_mode,
+                                    emit=_emit,
                                     confirm_callback=lambda req: state.request_user_confirmation(task_id, req),
                                     turbo_check=lambda tid=task_id: state.is_task_turbo(tid),
-                                    skill_registry=state.skills,
-                                    memory_store=state.memory,
-                                    mcp_registry=state.mcp,
-                                    project_root=state.project_root,
-                                )
-                                res_dict = agent.run_task(
-                                    task_id=task_id,
-                                    source_dir=Path(task_meta["source_root"]),
-                                    output_root=Path(task_meta["output_root"]),
-                                    user_text=answer_text,
-                                    emit=_emit,
-                                    is_revision=True,
-                                    prior_context=prior_ctx,
                                     pinned_skills=saved_pinned_skills,
+                                    prior_context=prior_ctx,
                                 )
                                 state.record_run_metrics(task_id, int(res_dict["revision"]), res_dict)
                             except Exception as exc:

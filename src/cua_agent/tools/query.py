@@ -96,7 +96,7 @@ _FORBIDDEN_FUNCTIONS: frozenset[str] = frozenset(
     }
 )
 
-_VALID_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_VALID_IDENT_RE = re.compile(r"^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]*$")
 
 
 class QueryRejectedError(Exception):

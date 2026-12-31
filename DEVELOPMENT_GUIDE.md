@@ -33,7 +33,8 @@
 | **Phase 4 (P1)：吸收 OfficeCLI / DeerFlow 子代理** | `1bc05b2` | 新增元素级无损 Office 工具套件（`docx_inspect_elements` / `docx_patch_elements` / `xlsx_write_sheet` / `pptx_read` / `pptx_create`）、**只读并发子代理 `subagent_inspect`**（多文档/网页并发阅读并压缩返回摘要）、右侧抽屉内联富文本预览。 | 解决 Word 局部改字破坏原排版、批量读多文件撑爆主上下文的问题。 |
 | **Phase 5 (P2)：吸收 OpenWork 生态连接能力** | `d1b7f4f` | 新增 **GitHub `SKILL.md` 一键导入/仓库目录扫描**、**零依赖 `stdio`/`HTTP` MCP 工具总线**（兼容 `mcpServers` JSON）、**NOCA 审批的本机 PowerShell / Python 执行（带超时进程树回收）**、修复自主模式 `ask_user` 裁决后 `/answer` 流式续跑。 | 打通社区技能与外部 MCP 生态，补齐本机脚本/排障执行能力。 |
 | **Phase 6 (UX)：全流程对话体验打磨** | `117089f` / `1e5ac40` | 实现**思考过程默认折叠、输出正文自动收起并置顶计时**；实装输入框 `+` 级联技能/文件/MCP 菜单与 `pinned_skills` 预加载；重构审批卡片为**白话目的 + 行为标签 + 折叠源码**；新增「🔒 请求审查 / ⚡ 极速 / 🛡 严格只读」弹窗与中途切极速；将审批卡片归入折叠时间线并自动压缩为单行，确保最终回答始终清晰可见。 | 解决高危卡片刷屏遮挡最终回复、用户看不懂原始命令 Diff 只能盲点批准的体验痛点。 |
-| **Phase 7 (Audit)：全库安全与逻辑审计加固** | 当前版本 | 由 3 个专项维度完成全代码库审计并修复 20+ 项 P0/P1 缺陷（详见第 6 节），新增 10 项审计回归测试，全量 **62/62** 测试通过。 | 消除路径删除、SSRF、子进程密钥泄漏、取消死锁、XSS、重启断流等上线隐患。 |
+| **Phase 7 (Audit)：全库安全与逻辑审计加固** | `d3de9e6` | 由 3 个专项维度完成全代码库审计并修复 20+ 项 P0/P1 缺陷（详见第 6 节），新增 10 项审计回归测试。 | 消除路径删除、SSRF、子进程密钥泄漏、取消死锁、XSS、重启断流等上线隐患。 |
+| **Phase 8 (Convergence & Eval)：架构收敛 + 真实模型 3 份硬核评测** | 当前版本 | 落地 `UnifiedTaskRuntime` 统一双引擎门面（共享 SQLite `artifacts`/`step_runs`、`IndependentVerifier` 与 `SafePublisher`）；补齐真实 LLM 约束解析/补丁/SQL 自修复算法层与 TF-IDF 显著性上下文摘要；完成真实 `qwen4-max` 25 场景、5 场景上下文消融及失败归因挽回 3 份评测报表（详见 [EVAL_REPORT.md](EVAL_REPORT.md)），全量 **67/67** 单测通过。 | 彻底消除“双引擎割裂”与“规则代替模型评测”隐患，产出可复现的简历级量化数据。 |
 
 ---
 
@@ -135,8 +136,10 @@ sequenceDiagram
 | `src/cua_agent/adapters/model.py` | `ModelConfig`、`OpenAICompatibleAdapter`（同步 `chat` + 流式 `chat_stream`，兼容 `reasoning_content`、工具调用增量拼接、`.env` 加载）。 |
 | `src/cua_agent/adapters/providers.py` | `ModelProfileStore`：内置 12 家模型提供商预设（阿里 Token Plan、OpenAI、Gemini、Claude、Kimi、MiniMax、DeepSeek、智谱 Z.ai、Qwen、火山、OpenRouter、自定义），支持掩码回显与原子写回 `.env`（不破坏其他密钥）。 |
 | **Core（核心引擎与认知层）** | |
-| `src/cua_agent/core/autonomous.py` | `AutonomousWorkspaceAgent`：通用自主规划主循环（28 项工具 Schema + 动态 MCP 注入、NOCA 精确参数审批与白话命令解析 `_analyze_command_human_summary`、写前备份与 `restore_backup`、并发只读子代理、代码级证据门禁、断路器与阶段性收尾）。 |
-| `src/cua_agent/core/context.py` | 3 层上下文工程：`AgentWorkingMemory`（Tier 0 固定工作记忆）、`compact_tool_history`（Tier 1 失败清除 + 大观测外置掩码）、`ContextBudgetManager`（Tier 2 72% 软压缩 + Tier 3 90% 重建且严格保留初始用户任务和 assistant-tool 配对）。 |
+| `src/cua_agent/core/unified_runtime.py` | `UnifiedTaskRuntime` 与 `route_execution_mode`：统一双引擎调度门面与路由分流器，共享同一套 SQLite `TaskRepository`、`IndependentVerifier`、`SafePublisher` 与扩展注册表。 |
+| `src/cua_agent/core/llm_algorithms.py` | 真实 LLM 算法决策层：`llm_parse_initial_constraints`（含否定约束消歧与自修复）、`llm_propose_constraint_patch`（白名单字段补丁与矛盾检测）、`run_controlled_generalization_agent`（G01–G05 真模型 DuckDB SQL + 错误反馈自修复）。 |
+| `src/cua_agent/core/autonomous.py` | `AutonomousWorkspaceAgent`：通用自主规划主循环（28 项工具 Schema + 动态 MCP 注入、NOCA 精确参数审批与白话命令解析 `_analyze_command_human_summary`、写前备份与 `restore_backup`、并发只读子代理、统一接入 `IndependentVerifier.verify_generic_staged` 与 SQLite `artifacts`/`step_runs` 注册、断路器与阶段性收尾）。 |
+| `src/cua_agent/core/context.py` | 3 层上下文工程：`AgentWorkingMemory`（Tier 0 固定工作记忆）、`compact_tool_history`（Tier 1 失败清除 + **TF-IDF 频次降权显著性摘要 `_extract_salient_lines` + `obs_read` 防抖动钉选**）、`ContextBudgetManager`（Tier 2 72% 软压缩 + Tier 3 90% 重建且严格保留初始用户任务和 assistant-tool 配对）。 |
 | `src/cua_agent/core/skills.py` | `SkillRegistry`：渐进式 `SKILL.md` 解析（Layer 1 索引 / Layer 2 按需加载）、用户技能增删改、GitHub 单个文件/目录/仓库扫描导入（域名白名单 + 代理支持）。 |
 | `src/cua_agent/core/memory.py` | `UserMemoryStore`：跨任务长期记忆持久化（`.cua_workbench/memory/user_memory.json`），内置正则拦截 API Key/Token/密码，防止敏感信息写入记忆。 |
 | `src/cua_agent/core/runtime.py` | `AgentRuntime`：V3.0 结构化 DAG 任务编排器，驱动 `r1` / `r2` / `r3` 多轮改口、歧义暂停恢复、血缘命中复用与发布对账。 |
@@ -169,7 +172,7 @@ sequenceDiagram
 - `skills/web-researcher/SKILL.md`：多源联网调研、交叉核实与引用输出 SOP
 - `skills/config-tuner/SKILL.md`：本地配置（如 `.cfg`/`.ini`/`.json`）安全读取、备份与调优 SOP
 
-### 4.3 自动化测试套件 (`tests/`，共 62 项全绿)
+### 4.3 自动化测试套件 (`tests/`，共 67 项全绿)
 
 | 测试文件 | 覆盖范围 |
 | :--- | :--- |
@@ -183,6 +186,7 @@ sequenceDiagram
 | `tests/test_p2_github_skills_and_mcp.py` | GitHub 技能导入、真实 stdio/HTTP MCP 联调、PowerShell/Python 审批与风险识别、`ask_user` 续跑、极速模式与白话命令解析 |
 | `tests/test_web_workbench.py` | Web 服务安全边界、流式任务与敏感审批门禁 |
 | `tests/test_audit_fixes.py` | 10 项代码审计专项回归（空名删技能、云元数据 SSRF、MCP 密钥隔离、`.env` 保全、ZipSlip、Tier-3 重建保任务、DOCX 插段索引、Excel 空白前缀公式、SSE 重启游标、非阻塞 `/cancel` + DNS Rebinding） |
+| `tests/test_unified_and_algorithms.py` | 5 项架构收敛与算法单测（`UnifiedTaskRuntime` 路由与共享 SQLite `artifacts`/`S_VERIFY`、`verify_generic_staged` 防密钥/公式注入、LLM 约束解析/补丁自修复、DuckDB SQL 自修复、失败归因分析） |
 
 ---
 

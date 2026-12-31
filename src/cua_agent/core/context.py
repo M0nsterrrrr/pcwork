@@ -120,8 +120,68 @@ class AgentWorkingMemory:
         return frag
 
 
+_SALIENCE_BOOST_RE = re.compile(
+    r"(ERROR|WARN|CRITICAL|FATAL|FAIL|阻塞|风险|红线|核心|关键|建议|破坏性|变更|规范|必须|负责人|违约|免责|上限|截止|到期|"
+    r"\d{4}-\d{2}-\d{2}|\d+(?:\.\d+)?%|\b[A-Z]{2,}[_-][A-Z0-9_-]{2,}\b|\b\d+(?:,\d{3})*(?:\.\d+)?\s*(?:万元|万|元|ms|天)\b)",
+    re.IGNORECASE,
+)
+
+
+def _extract_salient_lines(raw_text: str, *, max_chars: int = 650) -> str:
+    """Domain-agnostic TF-IDF-style extractive digest: suppresses repetitive boilerplate/INFO lines
+    and preserves unique headings, errors, entity IDs, numeric constraints, and policy rules.
+    """
+    lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    # Count template-prefix frequencies to penalize repetitive boilerplate / INFO log floods
+    prefix_counts: dict[str, int] = {}
+    for ln in lines:
+        norm = re.sub(r"\d+", "#", ln[:36])
+        prefix_counts[norm] = prefix_counts.get(norm, 0) + 1
+
+    scored: list[tuple[float, int, str]] = []
+    for idx, ln in enumerate(lines):
+        norm = re.sub(r"\d+", "#", ln[:36])
+        freq = prefix_counts[norm]
+        score = 0.0
+        if idx == 0:
+            score += 3.0  # Keep document title
+        if ln.startswith("#"):
+            score += 2.5
+        if freq == 1:
+            score += 3.0  # Unique non-boilerplate line!
+        elif freq <= 3:
+            score += 1.0
+        else:
+            score -= 4.0  # Heavy penalty on repetitive boilerplate / INFO log spam
+        hits = len(_SALIENCE_BOOST_RE.findall(ln))
+        if hits:
+            score += min(6.0, hits * 2.2)
+        if score > 1.5:
+            scored.append((score, idx, ln))
+
+    if not scored:
+        return raw_text[:max_chars].replace("\n", " ")
+
+    # Pick highest-salience lines up to max_chars, then restore original reading order
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    chosen: list[tuple[int, str]] = []
+    used = 0
+    for _sc, idx, ln in scored:
+        snippet = ln[:220]
+        if used + len(snippet) + 3 > max_chars and chosen:
+            continue
+        chosen.append((idx, snippet))
+        used += len(snippet) + 3
+        if used >= max_chars:
+            break
+    chosen.sort(key=lambda x: x[0])
+    return " | ".join(s for _, s in chosen)
+
+
 def _summarize_large_observation(tool_name: str, args: dict[str, Any], raw_content: str) -> str:
-    """Build a short informative summary of an older bulky tool response before masking."""
+    """Build a salience-preserving informative summary of an older bulky tool response before masking."""
     try:
         obj = json.loads(raw_content)
     except Exception:
@@ -144,13 +204,15 @@ def _summarize_large_observation(tool_name: str, args: dict[str, Any], raw_conte
     if tool_name == "document_read":
         p = obj.get("rel_path") or args.get("path") or args.get("rel_path") or ""
         txt = str(obj.get("text") or "")
-        return f"文件 {p}（原文 {len(txt)} 字符；前段：{txt[:180].replace(chr(10), ' ')}...）"
+        salient = _extract_salient_lines(txt, max_chars=650)
+        return f"文件 {p}（原文 {len(txt)} 字符；高显著性摘要：{salient}）"
 
     if tool_name == "web_fetch":
         url = obj.get("url") or args.get("url") or ""
         title = obj.get("title") or ""
         txt = str(obj.get("text") or "")
-        return f"网页 {title[:40]} ({url})（{len(txt)} 字符，{len(obj.get('links') or [])} 个链接）"
+        salient = _extract_salient_lines(txt, max_chars=450)
+        return f"网页 {title[:40]} ({url})（{len(txt)} 字符；要点：{salient}）"
 
     if tool_name == "web_search":
         q = obj.get("query") or args.get("query") or ""
@@ -161,7 +223,9 @@ def _summarize_large_observation(tool_name: str, args: dict[str, Any], raw_conte
     if tool_name in ("table_inspect", "table_query"):
         cols = obj.get("columns") or []
         rc = obj.get("row_count", 0)
-        return f"表格查询结果：{rc} 行，列={cols[:8]}"
+        rows_preview = obj.get("rows") or obj.get("sample_rows") or []
+        sample_str = json.dumps(rows_preview[:3], ensure_ascii=False, default=str)[:260] if rows_preview else ""
+        return f"表格查询结果：{rc} 行，列={cols[:10]}" + (f"，前3行={sample_str}" if sample_str else "")
 
     return f"{tool_name}({_brief_tool_arg(tool_name, args)}) -> {len(raw_content)} chars"
 
@@ -244,8 +308,8 @@ def compact_tool_history(
         except Exception:
             parsed = None
 
-        # Skip already-compressed or already-masked tool outputs
-        if parsed and (parsed.get("compressed") or parsed.get("masked")):
+        # Skip already-compressed or already-masked tool outputs, and NEVER re-mask obs_read (anti-thrash pinning!)
+        if tname == "obs_read" or (parsed and (parsed.get("compressed") or parsed.get("masked"))):
             new_history.append(msg)
             continue
 

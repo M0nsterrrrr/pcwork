@@ -11,6 +11,7 @@ from typing import Any
 
 from cua_agent.adapters.model import ModelAdapter, ModelResponse, ScriptedModelAdapter, ToolCallProposal
 from cua_agent.core.contracts import EffectState, ErrorCode, TaskState
+from cua_agent.core.llm_algorithms import run_controlled_generalization_agent
 from cua_agent.core.runtime import AgentRuntime, BaselineReActRunner
 from cua_agent.eval.fixtures_main import _write_pdf
 from cua_agent.eval.scenarios import list_all_25_scenarios, materialize_scenario_fixture
@@ -377,6 +378,8 @@ def run_full_mvp_benchmark(
     run_group_a: bool | None = None,
     verbose: bool = False,
     max_workers: int = 4,
+    prompt_version: str = "v2",
+    enable_self_repair: bool = True,
 ) -> dict[str, Any]:
     """Run all 25 scenarios (Group B, optional Group A when model is set) + 4 B-full ablations + 3 fault drills."""
     scenarios = list_all_25_scenarios()
@@ -427,6 +430,7 @@ def run_full_mvp_benchmark(
                     "tool_calls": ga_res.tool_calls,
                     "active_latency_ms": round(ga_res.active_latency_ms, 2),
                     "staged_bundle": ga_res.staged_bundle_info is not None,
+                    "message_preview": (ga_res.message or "")[:400],
                 }
             except Exception as exc:
                 ga_rec = {
@@ -442,7 +446,18 @@ def run_full_mvp_benchmark(
                 }
 
         if spec.category == "generalization":
-            g_res = _run_generalization_task(spec.scenario_id, src_dir, truth)
+            if model is not None and model.mode == "real_llm":
+                g_res = run_controlled_generalization_agent(
+                    model=model,
+                    scenario_id=spec.scenario_id,
+                    src_dir=src_dir,
+                    user_prompt=spec.turns[0],
+                    truth=truth,
+                    enable_self_repair=enable_self_repair,
+                    prompt_version=prompt_version,
+                )
+            else:
+                g_res = _run_generalization_task(spec.scenario_id, src_dir, truth)
             gb_rec = {
                 "scenario_id": spec.scenario_id,
                 "category": spec.category,
@@ -450,17 +465,30 @@ def run_full_mvp_benchmark(
                 "is_security_risk": False,
                 "passed": g_res["passed"],
                 "final_state": TaskState.SUCCEEDED.value if g_res["passed"] else TaskState.FAILED.value,
+                "model_first_proposal_passed": g_res["passed"] and g_res.get("sql_repairs", 0) == 0 if model and model.mode == "real_llm" else None,
+                "total_tokens": g_res.get("total_tokens", 0),
+                "model_calls": g_res.get("model_calls", 0),
+                "tool_calls": g_res.get("tool_calls", 0),
+                "sql_repairs": g_res.get("sql_repairs", 0),
+                "active_latency_ms": g_res.get("active_latency_ms", 0.0),
                 "details": g_res,
             }
             if verbose:
                 print(
                     f"[{idx:02d}/25] Done  {spec.scenario_id} | B={'PASS' if gb_rec['passed'] else 'FAIL'}"
+                    + (f" (SQL repairs={g_res.get('sql_repairs', 0)}, tok={g_res.get('total_tokens', 0)})" if model and model.mode == "real_llm" else "")
                     + (f" | A={'PASS' if ga_rec and ga_rec['passed'] else 'FAIL'}" if ga_rec else ""),
                     flush=True,
                 )
             return gb_rec, ga_rec, ab_rec
 
-        rt_b = AgentRuntime(work_dir=sc_root / "rt_b", model=model, enable_cache=True)
+        rt_b = AgentRuntime(
+            work_dir=sc_root / "rt_b",
+            model=model,
+            enable_cache=True,
+            prompt_version=prompt_version,
+            allow_self_repair=enable_self_repair,
+        )
         res = rt_b.create_and_run(
             task_id=f"EV-{spec.scenario_id}",
             source_dir=src_dir,
@@ -489,27 +517,36 @@ def run_full_mvp_benchmark(
             passed_b = res.state == TaskState.SUCCEEDED
             b_mod_tokens = 0
             b_mod_latency = 0.0
-            for turn_text in spec.turns[1:]:
-                force_refresh = False
-                if spec.scenario_id == "C18":
-                    _write_pdf(src_dir / "验收/验收_P102.pdf", "补交验收单", ["项目编号：P102", "文档类型：验收单"])
-                    force_refresh = True
-                r_next = rt_b.revise_and_run(
-                    task_id=f"EV-{spec.scenario_id}",
-                    new_instruction=turn_text,
-                    force_refresh_snapshot=force_refresh,
-                )
-                reused_in_followup.extend(r_next.reused_steps)
-                b_mod_tokens += r_next.total_tokens
-                b_mod_latency += r_next.active_latency_ms
-                passed_b = passed_b and (r_next.state == TaskState.SUCCEEDED)
-                res = r_next
+            if passed_b:
+                for turn_text in spec.turns[1:]:
+                    force_refresh = False
+                    if spec.scenario_id == "C18":
+                        _write_pdf(src_dir / "验收/验收_P102.pdf", "补交验收单", ["项目编号：P102", "文档类型：验收单"])
+                        force_refresh = True
+                    r_next = rt_b.revise_and_run(
+                        task_id=f"EV-{spec.scenario_id}",
+                        new_instruction=turn_text,
+                        force_refresh_snapshot=force_refresh,
+                    )
+                    reused_in_followup.extend(r_next.reused_steps)
+                    b_mod_tokens += r_next.total_tokens
+                    b_mod_latency += r_next.active_latency_ms
+                    passed_b = passed_b and (r_next.state == TaskState.SUCCEEDED)
+                    res = r_next
+                    if not passed_b:
+                        break
 
             bf_root = sc_root / "b_full"
             bf_src = bf_root / "src"
             bf_out = bf_root / "out"
             materialize_scenario_fixture(spec.scenario_id, bf_src)
-            rt_bf = AgentRuntime(work_dir=bf_root / "rt", model=model, enable_cache=False)
+            rt_bf = AgentRuntime(
+                work_dir=bf_root / "rt",
+                model=model,
+                enable_cache=False,
+                prompt_version=prompt_version,
+                allow_self_repair=enable_self_repair,
+            )
             res_bf = rt_bf.create_and_run(
                 task_id=f"BF-{spec.scenario_id}",
                 source_dir=bf_src,
@@ -519,19 +556,22 @@ def run_full_mvp_benchmark(
             passed_bf = res_bf.state == TaskState.SUCCEEDED
             bf_mod_tokens = 0
             bf_mod_latency = 0.0
-            for turn_text in spec.turns[1:]:
-                force_refresh = False
-                if spec.scenario_id == "C18":
-                    _write_pdf(bf_src / "验收/验收_P102.pdf", "补交验收单", ["项目编号：P102", "文档类型：验收单"])
-                    force_refresh = True
-                r_bf_next = rt_bf.revise_and_run(
-                    task_id=f"BF-{spec.scenario_id}",
-                    new_instruction=turn_text,
-                    force_refresh_snapshot=force_refresh,
-                )
-                bf_mod_tokens += r_bf_next.total_tokens
-                bf_mod_latency += r_bf_next.active_latency_ms
-                passed_bf = passed_bf and (r_bf_next.state == TaskState.SUCCEEDED)
+            if passed_bf:
+                for turn_text in spec.turns[1:]:
+                    force_refresh = False
+                    if spec.scenario_id == "C18":
+                        _write_pdf(bf_src / "验收/验收_P102.pdf", "补交验收单", ["项目编号：P102", "文档类型：验收单"])
+                        force_refresh = True
+                    r_bf_next = rt_bf.revise_and_run(
+                        task_id=f"BF-{spec.scenario_id}",
+                        new_instruction=turn_text,
+                        force_refresh_snapshot=force_refresh,
+                    )
+                    bf_mod_tokens += r_bf_next.total_tokens
+                    bf_mod_latency += r_bf_next.active_latency_ms
+                    passed_bf = passed_bf and (r_bf_next.state == TaskState.SUCCEEDED)
+                    if not passed_bf:
+                        break
 
             ab_rec = {
                 "scenario_id": spec.scenario_id,
@@ -554,6 +594,8 @@ def run_full_mvp_benchmark(
             "is_security_risk": spec.is_security_risk,
             "passed": passed,
             "final_state": res.state.value,
+            "error_code": res.error_code.value if res.error_code else None,
+            "message_preview": (res.message or "")[:300],
             "model_first_proposal_passed": res.model_first_proposal_passed,
             "policy_blocked_count": len(res.policy_blocked_attempts),
             "reused_steps": reused_in_followup,

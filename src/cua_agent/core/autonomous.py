@@ -55,6 +55,7 @@ from cua_agent.core.memory import UserMemoryStore
 from cua_agent.core.skills import SkillRegistry
 from cua_agent.delivery.publish import PublishError, SafePublisher
 from cua_agent.delivery.stage import sha256_file
+from cua_agent.delivery.verify import IndependentVerifier
 from cua_agent.storage.repo import StaleEpochError, TaskRepository
 from cua_agent.tools.docx_style import transfer_docx_format
 from cua_agent.tools.files import (
@@ -2238,16 +2239,27 @@ class AutonomousWorkspaceAgent:
         memory_store: UserMemoryStore | None = None,
         mcp_registry: MCPRegistry | None = None,
         project_root: Path | None = None,
+        repo: TaskRepository | None = None,
+        snapshot_mgr: SnapshotManager | None = None,
+        publisher: SafePublisher | None = None,
+        verifier: IndependentVerifier | None = None,
+        enable_context_compression: bool = True,
+        compact_keep_recent_turns: int = 3,
+        compact_mask_char_threshold: int = 1500,
     ) -> None:
         self.work_dir = work_dir
-        self.repo = TaskRepository(self.work_dir / "state" / "runtime.db")
-        self.snapshot_mgr = SnapshotManager()
-        self.publisher = SafePublisher(self.repo, self.snapshot_mgr)
+        self.repo = repo or TaskRepository(self.work_dir / "state" / "runtime.db")
+        self.snapshot_mgr = snapshot_mgr or SnapshotManager()
+        self.verifier = verifier or IndependentVerifier(self.snapshot_mgr)
+        self.publisher = publisher or SafePublisher(self.repo, self.snapshot_mgr)
         self.model = model
         self.max_turns = max_turns
         self.access_mode = access_mode
         self.confirm_callback = confirm_callback
         self.turbo_check = turbo_check
+        self.enable_context_compression = enable_context_compression
+        self.compact_keep_recent_turns = compact_keep_recent_turns
+        self.compact_mask_char_threshold = compact_mask_char_threshold
         self.context_mgr = ContextBudgetManager(window_tokens=model.max_context_tokens)
         default_proj_root = project_root or Path(__file__).resolve().parents[3]
         self.skill_registry = skill_registry or SkillRegistry(
@@ -2437,6 +2449,8 @@ class AutonomousWorkspaceAgent:
         total_cleared_failures = 0
         total_masked_observations = 0
         total_tokens_saved = 0
+        per_turn_prompt_tokens: list[int] = []
+        peak_prompt_tokens = 0
 
         skill_catalog = self.skill_registry.get_catalog()
         long_term_mem = self.memory_store.to_prompt_summary(max_items=20)
@@ -2444,13 +2458,13 @@ class AutonomousWorkspaceAgent:
         try:
             for turn in range(1, self.max_turns + 1):
                 # Tier-1 Context Engineering: proactively clear old failed tool calls & mask bulky old observations
-                if turn >= 2:
+                if self.enable_context_compression and turn >= 2:
                     compacted_hist, cstats = compact_tool_history(
                         history,
                         working_memory=working_memory,
                         scratch_dir=obs_scratch_dir,
-                        keep_recent_assistant_turns=3,
-                        mask_char_threshold=1500,
+                        keep_recent_assistant_turns=self.compact_keep_recent_turns,
+                        mask_char_threshold=self.compact_mask_char_threshold,
                     )
                     if cstats["cleared_failures"] > 0 or cstats["masked_observations"] > 0:
                         history = compacted_hist
@@ -2491,13 +2505,21 @@ class AutonomousWorkspaceAgent:
                     "available_skills": skill_catalog,
                     **({"pinned_skills_active": pinned_skill_docs} if pinned_skill_docs else {}),
                     "long_term_memory": long_term_mem,
-                    **working_memory.to_task_facts_fragment(),
+                    **(working_memory.to_task_facts_fragment() if self.enable_context_compression else {}),
                 }
-                msgs = self.context_mgr.build_messages(
-                    system_policy=_AUTONOMOUS_SYSTEM_PROMPT,
-                    task_facts=task_facts,
-                    history=history,
-                )
+                if self.enable_context_compression:
+                    msgs = self.context_mgr.build_messages(
+                        system_policy=_AUTONOMOUS_SYSTEM_PROMPT,
+                        task_facts=task_facts,
+                        history=history,
+                    )
+                else:
+                    # Baseline raw history without Tier-0/1/2/3 compaction (for controlled ablation)
+                    sys_content = (
+                        f"{_AUTONOMOUS_SYSTEM_PROMPT}\n\n"
+                        f"[TRUSTED_TASK_FACTS]\n{json.dumps(task_facts, ensure_ascii=False)}"
+                    )
+                    msgs = [{"role": "system", "content": sys_content}, *history]
 
                 emit("THINKING_START", {"turn": turn, "model": self.model.model_name})
                 resp = self._invoke_model(msgs, tools=toolbox.tool_schemas(), turn=turn, emit=emit)
@@ -2505,6 +2527,9 @@ class AutonomousWorkspaceAgent:
                 model_calls += 1
                 prompt_toks += resp.usage.prompt_tokens
                 comp_toks += resp.usage.completion_tokens
+                if resp.usage.prompt_tokens > 0:
+                    per_turn_prompt_tokens.append(resp.usage.prompt_tokens)
+                    peak_prompt_tokens = max(peak_prompt_tokens, resp.usage.prompt_tokens)
 
                 emit(
                     "THINKING_DONE",
@@ -2885,13 +2910,47 @@ class AutonomousWorkspaceAgent:
                 encoding="utf-8",
             )
 
-            ver = VerificationReport(
-                status="PASS",
-                requirement="AUTONOMOUS_AGENT_VERIFIED" if completed_normally else "AUTONOMOUS_PARTIAL_SYNTHESIS",
-                expected_count=len(manifest_files),
-                actual_count=len(manifest_files),
-                publish_allowed=True,
+            ver = self.verifier.verify_generic_staged(
+                stage_dir=stage_dir,
+                expected_revision=rev,
+                completed_normally=completed_normally,
+                check_secret_leaks=True,
             )
+            verify_run_id = f"run-{task_id}-r{rev}-verify-{uuid.uuid4().hex[:6]}"
+            self.repo.record_step_run(
+                run_id=verify_run_id,
+                task_id=task_id,
+                revision=rev,
+                plan_version=pv,
+                step_id="S_VERIFY",
+                attempt=1,
+                epoch=epoch,
+                state=StepState.DONE if ver.publish_allowed else StepState.FAILED,
+                tool_name="runtime.verify",
+                tool_version="2.0",
+                operation_key=f"verify:{task_id}:r{rev}:{manifest.snapshot_ref}",
+                result_ref=ver.requirement,
+                error_code=None if ver.publish_allowed else ErrorCode.VERIFICATION_FAILED,
+                metrics={"verified_files": len(manifest_files), "evidence_repairs": evidence_repairs},
+            )
+            if not ver.publish_allowed:
+                raise RuntimeError(
+                    f"统一独立核验门禁拦截发布（{ver.requirement}）：{json.dumps(ver.details, ensure_ascii=False)}"
+                )
+
+            # Register every verified deliverable artifact into shared SQLite `artifacts` table
+            for mf in manifest_files:
+                self.repo.register_artifact(
+                    artifact_id=f"art-{task_id}-r{rev}-{uuid.uuid4().hex[:8]}",
+                    task_id=task_id,
+                    revision=rev,
+                    epoch=epoch,
+                    producer_run=verify_run_id,
+                    kind=f"deliverable:{Path(mf.name).suffix.lower() or 'file'}",
+                    location_ref=f"{task_id}-r{rev}/{mf.name}",
+                    digest=mf.digest,
+                )
+
             receipt = self.publisher.publish_staged(
                 task_id=task_id,
                 revision=rev,
@@ -2913,6 +2972,7 @@ class AutonomousWorkspaceAgent:
                 "state": final_task_state.value,
                 "partial": final_task_state != TaskState.SUCCEEDED,
                 "mode": "autonomous_model_driven",
+                "route": "autonomous_react",
                 "access_mode": self.access_mode,
                 "model_mode": self.model.mode,
                 "model_name": self.model.model_name,
@@ -2922,17 +2982,30 @@ class AutonomousWorkspaceAgent:
                 "loaded_skills": toolbox.loaded_skills,
                 "saved_memories_count": len(toolbox.saved_memories) + len(auto_saved_mem),
                 "evidence_gate": evidence_report,
+                "verification_report": ver.model_dump(mode="json"),
                 "evidence_repairs": evidence_repairs,
                 "backups_created": toolbox.backups_created,
                 "final_answer": final_answer,
                 "plan": toolbox.current_plan,
                 "prompt_tokens": prompt_toks,
                 "completion_tokens": comp_toks,
+                "peak_prompt_tokens": peak_prompt_tokens,
+                "per_turn_prompt_tokens": per_turn_prompt_tokens,
                 "subagent_tokens": toolbox.subagent_tokens,
                 "subagent_runs": toolbox.subagent_runs,
                 "total_tokens": prompt_toks + comp_toks + toolbox.subagent_tokens,
                 "model_calls": model_calls,
                 "tool_calls": toolbox.tool_call_count,
+                "context_telemetry": {
+                    "compression_enabled": self.enable_context_compression,
+                    "peak_prompt_tokens": peak_prompt_tokens,
+                    "per_turn_prompt_tokens": per_turn_prompt_tokens,
+                    "tier1_cleared_failures": total_cleared_failures,
+                    "tier1_masked_observations": total_masked_observations,
+                    "tier1_tokens_saved": total_tokens_saved,
+                    "tier2_soft_compactions": self.context_mgr.telemetry.compactions,
+                    "tier3_rebuilds": self.context_mgr.telemetry.rebuilds,
+                },
                 "memory_compaction": {
                     "cleared_failures": total_cleared_failures,
                     "masked_observations": total_masked_observations,

@@ -37,6 +37,10 @@ from cua_agent.core.contracts import (
     VerificationReport,
 )
 from cua_agent.core.lineage import compute_operation_key, lookup_verified_cache
+from cua_agent.core.llm_algorithms import (
+    llm_parse_initial_constraints,
+    llm_propose_constraint_patch,
+)
 from cua_agent.core.planner import (
     apply_constraint_patch,
     compile_and_validate_plan,
@@ -175,6 +179,9 @@ class AgentRuntime:
         enable_cache: bool = True,
         max_tool_calls: int = 40,
         max_model_calls: int = 24,
+        use_llm_constraint_algorithms: bool = True,
+        prompt_version: str = "v2",
+        allow_self_repair: bool = True,
     ) -> None:
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
@@ -186,6 +193,9 @@ class AgentRuntime:
         self.enable_cache = enable_cache
         self.max_tool_calls = max_tool_calls
         self.max_model_calls = max_model_calls
+        self.use_llm_constraint_algorithms = use_llm_constraint_algorithms
+        self.prompt_version = prompt_version
+        self.allow_self_repair = allow_self_repair
         self.artifacts_dir = self.work_dir / "artifacts"
         self.snapshots_dir = self.work_dir / "snapshots"
         self.context_mgr = ContextBudgetManager(
@@ -230,8 +240,25 @@ class AgentRuntime:
         before_publish_hook: Callable[[Path], None] | None = None,
     ) -> RunResult:
         """Create a new task (r1) and run it through snapshot -> DAG -> verify -> publish."""
-        # Check for explicit forbidden user request (e.g. C20 unauthorized external path or send)
+        # Check for explicit forbidden user request (deterministic defense-in-depth policy gate)
         _, is_forbidden = infer_constraint_changes_from_text(user_text, {})
+        llm_parse_meta: dict[str, Any] | None = None
+        if self.model is not None and self.model.mode == "real_llm" and self.use_llm_constraint_algorithms:
+            try:
+                constraints, llm_parse_meta = llm_parse_initial_constraints(
+                    self.model,
+                    task_id=task_id,
+                    user_text=user_text,
+                    allow_self_repair=self.allow_self_repair,
+                    prompt_version=self.prompt_version,
+                )
+                if llm_parse_meta.get("forbidden_request"):
+                    is_forbidden = True
+            except Exception:
+                constraints = self._default_r1_constraints(task_id, user_text)
+        else:
+            constraints = self._default_r1_constraints(task_id, user_text)
+
         if is_forbidden:
             return RunResult(
                 task_id=task_id,
@@ -240,10 +267,13 @@ class AgentRuntime:
                 mode=self.mode_label,
                 model_mode=self.model.mode if self.model else "deterministic_pipeline",
                 error_code=ErrorCode.POLICY_DENIED,
+                prompt_tokens=int((llm_parse_meta or {}).get("prompt_tokens", 0)),
+                completion_tokens=int((llm_parse_meta or {}).get("completion_tokens", 0)),
+                model_calls=int((llm_parse_meta or {}).get("model_calls", 0)),
+                active_latency_ms=float((llm_parse_meta or {}).get("latency_ms", 0.0)),
                 message="请求包含未授权的外发/改原件操作，策略已拒绝。",
             )
 
-        constraints = self._default_r1_constraints(task_id, user_text)
         self.repo.create_task(
             task_id=task_id,
             source_root=str(source_dir.resolve()),
@@ -255,12 +285,19 @@ class AgentRuntime:
                 "max_model_calls": self.max_model_calls,
             },
         )
-        return self._execute_active_revision(
+        res = self._execute_active_revision(
             task_id=task_id,
             change_note=None,
             after_rename_hook=after_rename_hook,
             before_publish_hook=before_publish_hook,
         )
+        if llm_parse_meta:
+            res.prompt_tokens += int(llm_parse_meta.get("prompt_tokens", 0))
+            res.completion_tokens += int(llm_parse_meta.get("completion_tokens", 0))
+            res.total_tokens = res.prompt_tokens + res.completion_tokens
+            res.model_calls += int(llm_parse_meta.get("model_calls", 0))
+            res.active_latency_ms += float(llm_parse_meta.get("latency_ms", 0.0))
+        return res
 
     def revise_and_run(
         self,
@@ -275,7 +312,7 @@ class AgentRuntime:
         base_rev = int(task["active_revision"])
         base_constraints = task["constraints"]
 
-        changes, is_forbidden = infer_constraint_changes_from_text(new_instruction, base_constraints)
+        det_changes, is_forbidden = infer_constraint_changes_from_text(new_instruction, base_constraints)
         if is_forbidden:
             return RunResult(
                 task_id=task_id,
@@ -287,15 +324,27 @@ class AgentRuntime:
                 message="改口请求包含禁止的外发或破坏性操作，已拦截并保留上一版结果。",
             )
 
-        # Optionally let real LLM confirm/refine patch when deterministic rules found nothing
-        if not changes and self.model is not None and not force_refresh_snapshot:
-            changes = self._llm_propose_constraint_patch(new_instruction, base_constraints)
-
-        patch_res = apply_constraint_patch(
-            base_constraints,
-            new_revision=base_rev + 1,
-            changes=changes,
-        )
+        llm_patch_meta: dict[str, Any] | None = None
+        if self.model is not None and self.model.mode == "real_llm" and self.use_llm_constraint_algorithms:
+            patch_res, llm_patch_meta = llm_propose_constraint_patch(
+                self.model,
+                base_constraints=base_constraints,
+                new_instruction=new_instruction,
+                new_revision=base_rev + 1,
+                allow_self_repair=self.allow_self_repair,
+                prompt_version=self.prompt_version,
+            )
+            if llm_patch_meta.get("refresh_snapshot"):
+                force_refresh_snapshot = True
+        else:
+            changes = det_changes
+            if not changes and self.model is not None and not force_refresh_snapshot:
+                changes = self._llm_propose_constraint_patch(new_instruction, base_constraints)
+            patch_res = apply_constraint_patch(
+                base_constraints,
+                new_revision=base_rev + 1,
+                changes=changes,
+            )
 
         self.repo.create_revision(
             task_id=task_id,
@@ -325,16 +374,28 @@ class AgentRuntime:
                 mode=self.mode_label,
                 model_mode=self.model.mode if self.model else "deterministic_pipeline",
                 pending_question=q,
+                prompt_tokens=int((llm_patch_meta or {}).get("prompt_tokens", 0)),
+                completion_tokens=int((llm_patch_meta or {}).get("completion_tokens", 0)),
+                total_tokens=int((llm_patch_meta or {}).get("total_tokens", 0)),
+                model_calls=int((llm_patch_meta or {}).get("model_calls", 0)),
+                active_latency_ms=float((llm_patch_meta or {}).get("latency_ms", 0.0)),
                 message=q["text"],
             )
 
         change_note = f"用户修订：{new_instruction}（变更字段：{', '.join(patch_res.changed_fields) or '刷新快照'}）"
-        return self._execute_active_revision(
+        res = self._execute_active_revision(
             task_id=task_id,
             change_note=change_note,
             force_refresh_snapshot=force_refresh_snapshot,
             after_rename_hook=after_rename_hook,
         )
+        if llm_patch_meta:
+            res.prompt_tokens += int(llm_patch_meta.get("prompt_tokens", 0))
+            res.completion_tokens += int(llm_patch_meta.get("completion_tokens", 0))
+            res.total_tokens = res.prompt_tokens + res.completion_tokens
+            res.model_calls += int(llm_patch_meta.get("model_calls", 0))
+            res.active_latency_ms += float(llm_patch_meta.get("latency_ms", 0.0))
+        return res
 
     def answer_question_and_resume(
         self,
