@@ -701,8 +701,9 @@
         <button class="nav-btn" onclick="openMcpModal()">🔌&nbsp; MCP 工具总线 <span class="nav-tag" id="sbMcpTag">0</span></button>
         <button class="nav-btn" onclick="openMemoryModal()">🧠&nbsp; 长期记忆库 <span class="nav-tag" id="sbMemTag">0</span></button>
         <button class="nav-btn" onclick="openCapabilitiesModal()">✨&nbsp; 原子工具清单 <span class="nav-tag">28</span></button>
-        <button class="nav-btn" onclick="openSecurityModal()">🛡&nbsp; 安全隔离状态</button>
-        <button class="nav-btn" onclick="openEvalModal()">📊&nbsp; 25场景实测报告</button>
+        <!-- 内部诊断入口默认向终端用户隐藏 -->
+        <button class="nav-btn" style="display:none" onclick="openSecurityModal()">🛡&nbsp; 安全隔离状态</button>
+        <button class="nav-btn" style="display:none" onclick="openEvalModal()">📊&nbsp; 25场景实测报告</button>
       </div>
 
       <div class="sb-scroll">
